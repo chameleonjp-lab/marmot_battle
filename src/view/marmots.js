@@ -1,0 +1,106 @@
+import * as T from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DuelPose } from './duel-pose.js';
+import { meadow } from './meadow.js';
+
+const base = './assets/marmot/';
+async function get(file) {
+  const r = await fetch(base + file);
+  if (!r.ok) throw Error('Could not load ' + file);
+  return r;
+}
+let pending;
+export function loadAssets() {
+  if (!pending)
+    pending = (async () => {
+      const [model, manifest] = await Promise.all([
+        new GLTFLoader().loadAsync(base + 'marmot-lite.glb'),
+        get('rig.json').then((r) => r.json()),
+      ]);
+      const clips = {};
+      await Promise.all(
+        Object.entries({ ...manifest.clips, ...manifest.ground }).map(async ([id, clip]) => {
+          const response = await get(id + '.bin.gz');
+          const bytes = await response.arrayBuffer();
+          // Servers may transparently decode .gz files before fetch delivers the body.
+          const packed = new Uint8Array(bytes);
+          const raw =
+            packed[0] === 31 && packed[1] === 139
+              ? await new Response(
+                  new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')),
+                ).arrayBuffer()
+              : bytes;
+          if (raw.byteLength !== clip.frames * (clip.actors ?? 2) * 1000)
+            throw Error('Invalid motion: ' + id);
+          clips[id] = new Float32Array(raw);
+        }),
+      );
+      return { template: model.scene, manifest, clips };
+    })().catch((e) => {
+      pending = null;
+      throw e;
+    });
+  return pending;
+}
+const point = new T.Vector3(),
+  focus = new T.Vector3();
+export class Arena {
+  constructor(canvas, assets) {
+    this.assets = assets;
+    this.canvas = canvas;
+    this.renderer = new T.WebGLRenderer({
+      canvas,
+      alpha: true,
+      antialias: true,
+      powerPreference: 'low-power',
+    });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.6));
+    this.scene = new T.Scene();
+    this.camera = new T.OrthographicCamera(-1, 1, 1, -1, 1, 4000);
+    this.camera.up.set(0, 0, 1);
+    const sun = new T.DirectionalLight(0xffe9bc, 2.15);
+    sun.position.set(-360, -450, 700);
+    this.scene.add(sun, new T.HemisphereLight(0xfff2d7, 0xa09b74, 1.75));
+    this.pose = new DuelPose(assets);
+    this.scene.add(this.pose.group);
+    this.rigs = this.pose.rigs;
+    this.shadows = meadow(this.scene);
+  }
+  reset() {
+    this.pose.reset();
+  }
+  resize() {
+    const w = this.canvas.clientWidth,
+      h = this.canvas.clientHeight;
+    if (!w || !h) return;
+    if (this.w === w && this.h === h) return;
+    this.w = w;
+    this.h = h;
+    this.renderer.setSize(w, h, false);
+  }
+  draw(mode, elapsed, match, round) {
+    this.resize();
+    if (!this.w || !this.h) return;
+    const { stand, shift } = this.pose.apply(mode, elapsed, match, round);
+    for (const [i, shadow] of this.shadows.entries()) {
+      const pos = this.rigs[i].actor.position;
+      shadow.position.set(pos.x + shift, pos.y, 0.4);
+    }
+    const aspect = this.w / this.h;
+    const width = (mode === 'home' || mode === 'help' ? 665 : 705) + (1 - stand) * 260;
+    const height = Math.max(330, width / aspect);
+    this.camera.left = (-height * aspect) / 2;
+    this.camera.right = -this.camera.left;
+    this.camera.top = height / 2;
+    this.camera.bottom = -height / 2;
+    focus.set(shift * 0.78, 0, 125 - 16 * (1 - stand));
+    this.camera.position.copy(focus).add(point.set(-290, -1100, 285));
+    this.camera.lookAt(focus);
+    this.camera.updateProjectionMatrix();
+    this.renderer.render(this.scene, this.camera);
+  }
+  project(role, bone) {
+    this.rigs[role].byName[bone].getWorldPosition(point).project(this.camera);
+    return [(point.x + 1) * 50, (1 - point.y) * 50];
+  }
+}
