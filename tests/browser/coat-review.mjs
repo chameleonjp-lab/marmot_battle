@@ -43,28 +43,37 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
   window.runCoatBenchmark=async(ms=30000,budget=768)=>{
     // Diagnostic only. Keep the camera and context fixed and replay the same
     // nine-second active excerpt repeatedly, resetting only between excerpts.
+    if(!Number.isFinite(ms)||ms<=0)throw Error('Invalid benchmark duration');
     if(![768,256,0].includes(budget))throw Error('Unsupported fixed coat budget');
     locked=true;
     furBudget=budget;
     if(arena.coat){arena.coat.quality.sample=()=>{};arena.coat.quality.level=budget;}
     const initial={width:innerWidth,height:innerHeight,dpr:devicePixelRatio};
     const intervals=[],latencies=[];
-    let start,measureStart,prior,round=-1,m,prevElapsed,trigger,shoulder,frames;
-    let interruption=null;
-    const invalidate=()=>{interruption='visibility changed'};
-    document.addEventListener('visibilitychange',invalidate);
+    const excerptMs=9000;
+    let start,measureStart,prior,round=-1,m,prevElapsed,trigger,shoulder,frames,warmupMs;
+    let rejectTrial,frameRequest;
+    const abort=reason=>rejectTrial?.(Error(reason));
+    const invalidate=()=>abort('visibility changed');
+    const resized=()=>abort('viewport changed');
+    const pageHidden=()=>abort('page suspended');
     const canvas=arena.canvas;
-    const lost=()=>{interruption='WebGL context lost'};
-    canvas.addEventListener('webglcontextlost',lost);
+    const lost=()=>abort('WebGL context lost');
     if(!arena.renderer.getContext()||arena.renderer.getContext().isContextLost())throw Error('WebGL unavailable');
+    document.addEventListener('visibilitychange',invalidate);
+    window.addEventListener('resize',resized);
+    window.addEventListener('pagehide',pageHidden);
+    canvas.addEventListener('webglcontextlost',lost);
     try{
       await new Promise((done,reject)=>{
+        rejectTrial=reject;
         const tick=stamp=>{
-          if(interruption || document.hidden || initial.width!==innerWidth || initial.height!==innerHeight || initial.dpr!==devicePixelRatio)
-            return reject(Error(interruption??'document hidden or viewport changed'));
+          if(document.hidden || initial.width!==innerWidth || initial.height!==innerHeight || initial.dpr!==devicePixelRatio)
+            return reject(Error('document hidden or viewport changed'));
           start??=stamp;
           const age=stamp-start;
-          const cycle=Math.floor(age/9000),elapsed=Math.round(age-cycle*9000);
+          const cycle=Math.floor(age/excerptMs),elapsed=Math.round(age-cycle*excerptMs);
+          if(cycle>round+1)return reject(Error('missed a complete benchmark excerpt'));
           if(cycle!==round){
             round=cycle;arena.reset();m=new Match();prevElapsed=-1;trigger=null;frames=0;
           }
@@ -74,28 +83,36 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
             shoulder=arena.rigs[0].byName.scapulaR.quaternion.clone();trigger=stamp;
           }
           m.advanceTo(elapsed,cmds.filter(c=>c.t>prevElapsed&&c.t<=elapsed));
-          draw.call(arena,'battle',elapsed,m,0);
+          if(m.phase!=='battle')return reject(Error('benchmark excerpt left active play'));
+          try{draw.call(arena,'battle',elapsed,m,0);}catch(error){reject(error);return;}
           if(trigger!==null){
             frames++;
             if(shoulder.angleTo(arena.rigs[0].byName.scapulaR.quaternion)>.01){
-              if(age>=1000)latencies.push({frames,ms:stamp-trigger});trigger=null;
+              if(cycle>0)latencies.push({frames,ms:stamp-trigger});trigger=null;
             }
           }
-          if(age>=1000){
-            if(measureStart===undefined)measureStart=stamp;
+          // Warm up one entire sequence including both contact patterns.
+          if(cycle>0){
+            if(measureStart===undefined){measureStart=stamp;warmupMs=age;}
             else intervals.push(stamp-prior);
           }
           prior=stamp;prevElapsed=elapsed;
           if(measureStart!==undefined&&stamp-measureStart>=ms){done();return;}
-          requestAnimationFrame(tick);
+          frameRequest=requestAnimationFrame(tick);
         };
-        requestAnimationFrame(tick);
+        frameRequest=requestAnimationFrame(tick);
       });
       const sorted=intervals.slice().sort((a,b)=>a-b);
       return {sampleMs:intervals.reduce((sum,ms)=>sum+ms,0),p95:sorted[Math.ceil(sorted.length*.95)-1],
         frames:intervals.length,latencies,quality:arena.coat?.quality.level??0,
-        budget,activeExcerpts:round+1,width:innerWidth,height:innerHeight,dpr:devicePixelRatio,phase,ua:navigator.userAgent};
-    }finally{document.removeEventListener('visibilitychange',invalidate);canvas.removeEventListener('webglcontextlost',lost);}
+        budget,warmupMs,activeExcerpts:round,width:innerWidth,height:innerHeight,dpr:devicePixelRatio,phase,ua:navigator.userAgent};
+    }finally{
+      cancelAnimationFrame(frameRequest);
+      document.removeEventListener('visibilitychange',invalidate);
+      window.removeEventListener('resize',resized);
+      window.removeEventListener('pagehide',pageHidden);
+      canvas.removeEventListener('webglcontextlost',lost);
+    }
   };
   window.captureAngle=(i,role=0)=>{
     if(!arena)return; locked=true;
@@ -414,14 +431,32 @@ try{
     assert.equal((await page.evaluate(()=>coatStats())).active,true);
     await page.screenshot({path:dest+'/context-restored-landscape.png'});
     await page.close();
+  }else if(mode==='perf-interrupt'){
+    const page=await b.newPage({viewport:{width:402,height:700},locale:'ja-JP'});
+    await start(page,'full');
+    const outcome=await page.evaluate(async()=>{
+      const errors=[];
+      for(const [target,type] of [[window,'resize'],[document,'visibilitychange'],[window,'pagehide'],[document.querySelector('#animals'),'webglcontextlost']]){
+        const run=runCoatBenchmark(30000,768);
+        // Even an interruption that ends before the next frame must invalidate the trial.
+        target.dispatchEvent(new Event(type));
+        errors.push(await run.then(()=>null,e=>e.message));
+      }
+      return errors;
+    });
+    assert.deepEqual(outcome,['viewport changed','visibility changed','page suspended','WebGL context lost']);
+    await writeFile(dest+'/perf-interrupt.json',JSON.stringify({revision,outcome}));
+    await page.close();
   }else if(mode==='perf'){
     const rows=[];
-    for(const [width,height] of [[402,700],[700,402]])for(let trial=1;trial<=Number(process.env.COAT_TRIALS??3);trial++)for(const variant of ['base','fur','full']){
+    for(const [width,height] of [[402,700],[700,402]])for(let trial=1;trial<=Number(process.env.COAT_TRIALS??3);trial++)for(let slot=0;slot<3;slot++){
+      const variant=['base','fur','full'][(slot+trial-1)%3];
       const page=await b.newPage({viewport:{width,height},locale:'ja-JP'});
       await start(page,variant);
       const minMs=Number(process.env.COAT_SAMPLE_MS??30000);
       const s=await page.evaluate(([ms,budget])=>runCoatBenchmark(ms,budget),[minMs,Number(process.env.COAT_BUDGET??768)]);
-      assert.ok(s.sampleMs>=minMs && s.latencies.length>0 && s.phase===variant);
+      assert.ok(s.sampleMs>=minMs && s.warmupMs>=9000 && s.latencies.length>0 && s.phase===variant);
+      assert.equal(s.quality,variant==='base'?0:s.budget);
       rows.push({...s,width,height,trial,variant,revision,note:'Linux renderer, deterministic active excerpts; not physical touch/display latency'});
       await writeFile(dest+'/perf.json',JSON.stringify(rows,null,2));
       await page.close();
