@@ -183,7 +183,11 @@ export class ActorCoat {
       const [r0,r1,r2]=ids.map(i=>V().fromBufferAttribute(p,i));
       const u0=r1.sub(r0),v0=r2.sub(r0);
       const uu=u0.lengthSq(),uv0=u0.dot(v0),vv=v0.lengthSq(),det=uu*vv-uv0*uv0;
-      this.cardVertices.push({ids,u0,v0,uu,uv:uv0,vv,det});
+      // Rest strand parameters are immutable, even when the skin deforms.
+      const length=(this.length(ids[0])+this.length(ids[1])+this.length(ids[2]))/3;
+      const lateral=(data.bytes[ids[0]*6+4]-127.5)/127.5;
+      const vertical=(data.bytes[ids[0]*6+5]-127.5)/127.5;
+      this.cardVertices.push({ids,u0,v0,uu,uv:uv0,vv,det,length,lateral,vertical});
       const u=ids.reduce((s,v)=>s+sourceUV.getX(v)/3,0),v=ids.reduce((s,j)=>s+sourceUV.getY(j)/3,0);
       for(let k=0;k<4;k++)uv.push(u,v);
       strand.push(-1,0,1,0,-1,1,1,1);
@@ -433,12 +437,12 @@ export class ActorCoat {
     this.card.visible=limit>0;
     this.card.geometry.setDrawRange(0,limit*6);
     if(!limit)return;
-    const {data,state,rootCache,rootStamps}=this;
+    const {state,rootCache,rootStamps}=this;
+    const positions=this.cardP.array,normals=this.cardN.array;
     const stamp=(++this.cardStamp)>>>0;
     if(stamp===0){rootStamps.fill(0);this.cardStamp=1;}
     const current=this.cardStamp>>>0;
     this.syncSkin();
-    const normalize=(i)=> (data.bytes[i]-127.5)/127.5;
     const point=(id,out)=>{
       if(rootStamps[id]!==current){
         this.vertex(id,rootCache[id]??=V(),state.getX(id));
@@ -447,11 +451,11 @@ export class ActorCoat {
       out.copy(rootCache[id]);
     };
     for(let i=0;i<limit;i++){
-      const {ids:[ia,ib,ic],u0,v0,uu,uv,vv,det}=this.cardVertices[i];
+      const {ids:[ia,ib,ic],u0,v0,uu,uv,vv,det,length,lateral,vertical}=this.cardVertices[i];
       point(ia,a);point(ib,b);point(ic,c);
       center.copy(a).add(b).add(c).multiplyScalar(1/3);
       n.crossVectors(edge.subVectors(b,a),x.subVectors(c,a)).normalize();
-      f.set(1,normalize(ia*6+4)+state.getZ(ia),normalize(ia*6+5)+state.getW(ia));
+      f.set(1,lateral+state.getZ(ia),vertical+state.getW(ia));
       // Lift the authored direction into the posed triangle's tangent basis, not
       // the body transform alone; a bent wrist needs the same groom rotation.
       const uf=f.dot(u0),vf=f.dot(v0);
@@ -461,7 +465,7 @@ export class ActorCoat {
       if(f.lengthSq()<.00001)f.copy(edge);
       f.normalize();
       const pressure=(state.getY(ia)+state.getY(ib)+state.getY(ic))/3;
-      const len=(this.length(ia)+this.length(ib)+this.length(ic))/3*(1-.6*pressure);
+      const len=length*(1-.6*pressure);
       tip.copy(center).addScaledVector(n,len*(.73-.36*pressure)).addScaledVector(f,len*(.64+.34*pressure));
       edge.crossVectors(n,f).normalize().multiplyScalar(.18+len*.16);
       // Test the lower edge of the tapered strip, not just its centerline.
@@ -484,9 +488,13 @@ export class ActorCoat {
       }
       local.crossVectors(edge,x.subVectors(tip,center)).normalize();
       for(let k=0;k<4;k++){
-        x.copy(k<2?center:tip).addScaledVector(edge,(k%2?1:-1)*(k<2?1:.19));
-        this.cardP.setXYZ(i*4+k,x.x,x.y,x.z);
-        this.cardN.setXYZ(i*4+k,local.x,local.y,local.z);
+        const from=k<2?center:tip, scale=(k%2?1:-1)*(k<2?1:.19), dest=i*12+3*k;
+        positions[dest]=from.x+edge.x*scale;
+        positions[dest+1]=from.y+edge.y*scale;
+        positions[dest+2]=from.z+edge.z*scale;
+        normals[dest]=local.x;
+        normals[dest+1]=local.y;
+        normals[dest+2]=local.z;
       }
     }
     for(const attr of [this.cardP,this.cardN]){
