@@ -254,3 +254,26 @@ test('multiple attacks migrate and remain aligned on both actors and sides in th
     assert.ok(row.gapPercentL<=.8,JSON.stringify(row));
   }
 });
+
+test('ground response does not bend a strand merely because its root is near the ground',()=>{
+  const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene),actor=coat.actors[0];
+  pose.apply('intro',200,new Match(),0);
+  actor.syncSkin();
+  const src=actor.skinNormalZ.bind(actor);
+  // Reverse only the posed normal fed to the ground test. A root on the
+  // floor then remains dry. Measure the same root/distance with its usual
+  // downward normal restored; an upward point must not get the same response.
+  const len=actor.length(actor.floor[0]);
+  assert.ok(len>0);
+  const choose=actor.floor[0],sample=actor.vertex.bind(actor);
+  actor.floor=[choose];
+  actor.vertex=(i,out)=>sample(i,out).setZ(0);
+  actor.skinNormalZ=()=>1;
+  actor.update(0,[]);actor.update(300,[]);
+  assert.equal(actor.state.getY(choose),0);
+  actor.skinNormalZ=()=>-1;
+  actor.update(600,[]);
+  assert.ok(actor.state.getY(choose)>.9);
+  actor.vertex=sample;actor.skinNormalZ=src;
+});

@@ -57,7 +57,14 @@ function coatMaterial(source) {
       float along=dot(vCoatPos, normalize(vec3(1.,f)));
       float lines=sin(vCoatPos.y*3.4+vCoatPos.z*2.9-along*1.1+sin(along*.61));
       float fibers=lines*(1.-smoothstep(.22,1.6,fwidth(along)));
-      diffuseColor.rgb *= (1. + fibers*.105*vGroom.z) * (1.-.42*vCoat.y);
+      // An authorable short, dense undercoat stays visible without strand cards.
+      // Change directional texture and reflectance where hairs are actually bent,
+      // not the entire actor whenever a control is held.
+      float laid = smoothstep(.02,.8,vCoat.y);
+      diffuseColor.rgb *= (1. + fibers*(.105+.20*laid)*vGroom.z) * (1.-.48*laid);
+      `)
+      .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+      roughnessFactor=clamp(roughnessFactor+.06*vGroom.z-.16*smoothstep(.03,.8,vCoat.y),.55,1.);
       `);
   };
   mat.customProgramCacheKey=()=> 'marmot-coat-v1';
@@ -156,6 +163,13 @@ export class ActorCoat {
     if(depth)out.addScaledVector(local.fromBufferAttribute(mesh.geometry.attributes.normal,i),-depth);
     mesh.applyBoneTransform(i,out);return out.applyMatrix4(mesh.matrixWorld);
   }
+  skinNormalZ(i,point){
+    const {mesh}=this;
+    const rest=mesh.geometry.attributes.position, normals=mesh.geometry.attributes.normal;
+    local.fromBufferAttribute(rest,i).add(x.fromBufferAttribute(normals,i));
+    mesh.applyBoneTransform(i,local);local.applyMatrix4(mesh.matrixWorld).sub(point).normalize();
+    return local.z;
+  }
   surface(cn, deformed=false){
     const vs=cn.vertices;
     this.vertex(vs[0],a,deformed?this.state.getX(vs[0]):0);
@@ -188,8 +202,9 @@ export class ActorCoat {
     const dt=Math.max(0,t-(this.lastFloor??t-1000/120));
     this.lastFloor=t;
     this.floor.forEach((i,k)=>{
-      const d=this.vertex(i,a).z;
-      const p=clamp(1-Math.max(0,d)/Math.max(.02,this.length(i)));
+      const root=this.vertex(i,a),d=root.z,len=Math.max(.02,this.length(i));
+      const down=d<len ? Math.max(0,-this.skinNormalZ(i,root)) : 0;
+      const p=down>.1 ? clamp(1-Math.max(0,d)/(len*down)) : 0;
       this.floorState[k]=p+(this.floorState[k]-p)*2**(-dt/(p>this.floorState[k]?35:110));
     });
     const set=(i,compression)=>{
@@ -315,6 +330,7 @@ export class ActorCoat {
       const pressure=(state.getY(ia)+state.getY(ib)+state.getY(ic))/3;
       const len=(this.length(ia)+this.length(ib)+this.length(ic))/3*(1-.6*pressure);
       tip.copy(center).addScaledVector(n,len*(.73-.36*pressure)).addScaledVector(f,len*(.64+.34*pressure));
+      if(center.z>=0&&tip.z<0)tip.z=0;
       edge.crossVectors(n,f).normalize().multiplyScalar(.18+len*.16);
       local.crossVectors(edge,x.subVectors(tip,center)).normalize();
       for(let k=0;k<4;k++){
