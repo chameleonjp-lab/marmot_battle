@@ -155,6 +155,22 @@ test('protected surface mask is dry and no strand bridges an excluded vertex',()
   for(const graph of coat.graphs)for(const {vertices} of graph.corridor)for(const i of vertices)assert.ok(!protectedVertices.has(i));
 });
 
+test('the dorsal coat does not hard-flip across the centreline',()=>{
+  const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);
+  const {index,attributes:{position,normal}}=coat.actors[0].mesh.geometry;
+  let edges=0,max=0;
+  for(let i=0;i<index.count;i+=3)for(let k=0;k<3;k++){
+    const a=index.getX(i+k),b=index.getX(i+(k+1)%3),ya=position.getY(a),yb=position.getY(b);
+    if(bytes[a*6]!==2||bytes[b*6]!==2||!bytes[a*6+1]||!bytes[b*6+1]||ya*yb>=0||Math.max(Math.abs(ya),Math.abs(yb))>9||
+       Math.min(normal.getZ(a),normal.getZ(b))<.60)continue;
+    edges++;
+    max=Math.max(max,Math.hypot(bytes[a*6+4]-bytes[b*6+4],bytes[a*6+5]-bytes[b*6+5])/127.5);
+  }
+  assert.ok(edges>=60,'missing dorsal controls');
+  assert.ok(max<.34,'hard dorsal part: '+max);
+});
+
 test('a known adjacent seam transports the barycentric contact without moving its anchor across unrelated faces',async()=>{
   const {projectContact,contactPatch}=await import('../src/view/coat-surface.js');
   const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);

@@ -58,8 +58,16 @@ for(let i=0;i<count;i++){
   const length=w.reduce((acc,v,k)=>acc+v*(ranges[k][0]+(ranges[k][1]-ranges[k][0])*wave),0);
   const exposed=protectedIds[i]=protection(i);
   // Two signed components encode the flow's lateral and vertical deflections from rest +X.
-  let lateral=id===5?0:Math.sign(y)*(id===2?.48:.14);
-  let vertical=[-.12,-.9,-.52,-.65,-.75,-.16][id];
+  // Part the coat gradually over the body centreline. With sign(y), a rest
+  // edge crossing the spine could flip the lateral direction by almost one
+  // unit, independent of edge length. Blend the neighbouring bone regions too.
+  const side=y/Math.sqrt(y*y+18*18);
+  let lateral=side*w.reduce((sum,n,k)=>sum+n*[.14,.14,.48,.14,.14,0][k],0);
+  let vertical=w.reduce((sum,n,k)=>sum+n*[-.12,-.9,-.52,-.65,-.75,-.16][k],0);
+  if(id===0||id>=3){
+    lateral=id===5?0:Math.sign(y)*.14;
+    vertical=[-.12,-.9,-.52,-.65,-.75,-.16][id];
+  }
   if(id===0){
     // Maintain shorter fur near lips; comb the cheek outward and down instead
     // of applying the same tangential vector across the whole head.
