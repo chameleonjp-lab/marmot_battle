@@ -46,7 +46,7 @@ test('asset identity, full coat and independent state are part of the real GLB p
     for(const [role,a] of coat.actors.entries())for(const [k,contact] of layout.contacts.entries()){
       if(coat.contacting.has(role*2+k)){
         held++;
-        maxGap=Math.max(maxGap,padWorld(a.rig.limbs[contact.name]).distanceTo(coat.actors[1-role].surface(contact,true).p)/LENGTH);
+        maxGap=Math.max(maxGap,padWorld(a.rig.limbs[contact.name]).distanceTo(coat.actors[1-role].surface(coat.active.get(role*2+k)??contact,true).p)/LENGTH);
       }
     }
     for(const a of coat.actors)for(const i of a.field.live)max=Math.max(max,a.field.depth(i));
@@ -140,5 +140,117 @@ test('strand roots agree with the rendered skin after moving and turning before 
     const root=a.rig.actor.position.clone().fromBufferAttribute(a.cardP,4*k)
       .add(a.rig.actor.position.clone().fromBufferAttribute(a.cardP,4*k+1)).multiplyScalar(.5);
     assert.ok(c.distanceTo(root)<.0001,'detached root '+k+' '+c.distanceTo(root));
+  }
+});
+
+test('protected surface mask is dry and no strand bridges an excluded vertex',()=>{
+  const protectedVertices=new Set(layout.protected.map(([i])=>i));
+  assert.ok(protectedVertices.size>0);
+  assert.deepEqual([...new Set(layout.protected.map(([,kind])=>kind))].sort(),[1,2,3,4,5]);
+  const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene), index=coat.actors[0].mesh.geometry.index;
+  for(const face of layout.cards) for(let k=0;k<3;k++)assert.ok(!protectedVertices.has(index.getX(face*3+k)));
+  for(const graph of coat.graphs)for(const {vertices} of graph.corridor)for(const i of vertices)assert.ok(!protectedVertices.has(i));
+});
+
+test('a known adjacent seam transports the barycentric contact without moving its anchor across unrelated faces',async()=>{
+  const {projectContact,contactPatch}=await import('../src/view/coat-surface.js');
+  const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);
+  const shift=new (await import('three')).Vector3(200,-80,30);
+  for(const g of coat.graphs){
+    const pair=g.corridor.find(c=>g.neighbors.get(c.face)?.length);
+    assert.ok(pair,'empty adjacency '+g.seed.name);
+    const other=g.neighbors.get(pair.face)[0], ia=g.faces.get(other);
+    const center=g.rest[ia[0]].clone().add(g.rest[ia[1]]).add(g.rest[ia[2]]).multiplyScalar(1/3);
+    const projected=projectContact(g,i=>g.rest[i],center,pair.face);
+    assert.equal(projected.face,other);
+    assert.ok(projected.bary.every(x=>Math.abs(x-1/3)<1e-5));
+    const moved=projectContact(g,i=>g.rest[i].clone().add(shift),center.clone().add(shift),pair.face);
+    assert.equal(moved.face,projected.face);
+    const a=contactPatch(g,projected), b=contactPatch(g,moved);
+    assert.deepEqual(a.indices,b.indices);
+    a.weights.forEach((p,j)=>assert.ok(Math.abs(p-b.weights[j])<1e-6));
+  }
+});
+
+test('sampled game phases: compare feet/pad slip and tail clearance with the same pose before effects',()=>{
+  const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);coat.quality.level=0;
+  pose.beforeCoatPin=()=>coat.beforePin();
+  const m=new Match();
+  const snapshots=[];
+  const fixed=['FL','FR','HL','HR'];
+  const refs=new Map();
+  let maxSlip=0, maxTailIncrease=0;
+  for(const [mode,stop] of [['home',900],['intro',3000],['battle',1600],['regroup',1200],['finish',2600],['result',200]]) {
+    if(mode==='finish'){m.advanceTo(60000);if(!m.result){m.overtime();m.advanceTo(8000);}}
+    const out={mode,minimumPad:Infinity,minimumRim:Infinity,minimumTail:Infinity,minimumSole:Infinity,rawMinimumSole:Infinity};
+    for(let t=0;t<=stop;t+=40){
+      if(mode==='battle')m.advanceTo(t,t===0?[0,1].flatMap(actor=>[0,1].map(side=>({actor,side,action:'push',t:0}))):[]);
+      pose.apply(mode,t,m,0);
+      const mins=coat.actors.map(a=>{a.syncSkin();const p=a.rig.actor.position.clone();return Math.min(...a.tailUnderside.map(i=>a.vertex(i,p).z));});
+      for(const a of coat.actors)for(const name of fixed)out.rawMinimumSole=Math.min(out.rawMinimumSole,a.soleZ(name));
+      coat.apply(mode,t,m);
+      coat.actors.forEach((a,role)=>{
+        const v=a.rig.actor.position.clone();
+        const tail=Math.min(...a.tailUnderside.map(i=>a.vertex(i,v).z));
+        maxTailIncrease=Math.max(maxTailIncrease,Math.min(0,mins[role])-tail);
+        out.minimumTail=Math.min(out.minimumTail,tail);
+        for(const [i,leg] of fixed.entries()){
+          out.minimumSole=Math.min(out.minimumSole,a.soleZ(leg));
+          const pad=padWorld(a.rig.limbs[leg]);
+          out.minimumPad=Math.min(out.minimumPad,pad.z);
+          const foot=i>=2?pose.footstep(i-2,t):null;
+          if(mode==='battle'&&i>=2&&Math.abs(foot.z)<1e-4){
+            const key=role+'-'+leg, prior=refs.get(key)??pad;
+            maxSlip=Math.max(maxSlip,Math.hypot(pad.x-prior.x,pad.y-prior.y));
+            refs.set(key,prior);
+          }else refs.delete(role+'-'+leg);
+        }
+        for(let k=0;k<a.floor.length;k+=3){
+          const i=a.floor[k];
+          if(bytes[i*6]!==5)out.minimumRim=Math.min(out.minimumRim,a.vertex(i,v).z);
+        }
+      });
+    }
+    snapshots.push(out);
+  }
+  console.log('Ground samples (model units):',JSON.stringify({snapshots,maxTailIncrease,plantedSlipPercentL:maxSlip/LENGTH*100}));
+  assert.ok(snapshots.every(r=>Number.isFinite(r.minimumTail)&&Number.isFinite(r.minimumRim)&&Number.isFinite(r.minimumPad)&&Number.isFinite(r.minimumSole)&&r.minimumSole>=-1e-4));
+  assert.ok(maxTailIncrease<.0002);
+  assert.ok(maxSlip<=LENGTH*.005);
+});
+
+test('multiple attacks migrate and remain aligned on both actors and sides in the mixed game pose',()=>{
+  const rows=[];
+  for(const mirror of [false,true])for(const round of [0,1]){
+    const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+    const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);coat.quality.level=0;
+    pose.beforeCoatPin=()=>coat.beforePin();
+    const m=new Match();
+    const releases=[[0,0,'push',0],[1,1,'guard',0],[0,1,'regrip',80],[1,1,'up',270],
+      [1,0,'push',910],[0,1,'push',910],[0,0,'push',1150],[1,1,'push',1150]];
+    const commands=releases.map(([actor,side,action,t])=>({actor:mirror?1-actor:actor,side:mirror?1-side:side,action,t}));
+    const visited=new Map();let maxGap=0;
+    for(let t=0;t<=2200;t+=20){
+      m.advanceTo(t,commands.filter(c=>c.t>t-20&&c.t<=t));
+      pose.apply('battle',t,m,round);coat.apply('battle',t,m);
+      for(const [key,c] of coat.active){
+        const r=Math.floor(key/2),a=coat.actors[r],other=coat.actors[1-r];
+        maxGap=Math.max(maxGap,padWorld(a.rig.limbs[c.name]).distanceTo(other.surface(c,true).p)/LENGTH);
+        const set=visited.get(key)??new Set();set.add(c.face);visited.set(key,set);
+      }
+      for(const a of coat.actors){
+        for(const [i] of layout.protected)assert.equal(a.field.pressure[i],0);
+      }
+    }
+    rows.push({mirror,round,gapPercentL:maxGap*100,faces:[...visited].map(([k,ids])=>[k,ids.size])});
+  }
+  console.log('Mixed tracking:',JSON.stringify(rows));
+  for(const row of rows){
+    assert.equal(row.faces.length,4);
+    assert.ok(row.faces.some(([,n])=>n>1));
+    assert.ok(row.gapPercentL<=.8,JSON.stringify(row));
   }
 });

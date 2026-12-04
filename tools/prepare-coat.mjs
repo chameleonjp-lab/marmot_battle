@@ -21,6 +21,33 @@ const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
 const distance=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
 const region = n => /tail/.test(n)?5:/^(thigh|shin|foot|H[LR])/.test(n)?4:/^(upper|forearm|palm|F[LR])/.test(n)?3:/^(neck|chest|scapula)/.test(n)?1:/^(jaw|head)/.test(n)?0:2;
 const ranges=[[.0015,.0045],[.0055,.01],[.0045,.009],[.001,.0045],[.0015,.0065],[.0065,.012]];
+// Protected material shells are derived from the same pinned asset, not names alone.
+const gloss=doc.meshes[0].primitives.find(p=>doc.materials[p.material].name==='gloss');
+const gp=access(gloss.attributes.POSITION), gj=access(gloss.attributes.JOINTS_0), gw=access(gloss.attributes.WEIGHTS_0);
+const dominant=(i,j,w)=>names[j[i*4+[0,1,2,3].reduce((a,b)=>w[4*i+b]>w[4*i+a]?b:a,0)]];
+const shells=new Map();
+for(let i=0;i<gp.length/3;i++){
+  const name=dominant(i,gj,gw), x=gp[i*3],y=gp[i*3+1],z=gp[i*3+2];
+  const id=name==='head'?('eye'+(y>0?'R':'L')):name;
+  const box=shells.get(id)??[[Infinity,Infinity,Infinity],[-Infinity,-Infinity,-Infinity]];
+  [x,y,z].forEach((v,k)=>{box[0][k]=Math.min(v,box[0][k]);box[1][k]=Math.max(v,box[1][k]);});
+  shells.set(id,box);
+}
+const protectedIds=new Uint8Array(count);
+const protection=(i)=>{
+  const [x,y,z]=points[i], name=dominant(i,joints,weights), n=normals[i];
+  for(const [id,[lo,hi]] of shells){
+    if(id.startsWith('eye')?name!=='head':name.slice(0,-1)!==id.slice(0,-1))continue;
+    if(points[i].every((v,k)=>v>=lo[k]-.9&&v<=hi[k]+.9))return id.startsWith('eye')?1:2;
+  }
+  // Nose leather and lip interior, distinct from whiskered cheeks and furry chin.
+  if(name==='head'&&x<41&&Math.abs(y)<15&&z>125)return 3;
+  if((name==='jaw'||name==='head') && x<62 && Math.abs(y)<15 && z>=114 && z<=136 && (n[2]>.15||x<38))return 4;
+  // Four anatomically bound sole surfaces; side and toes are not excluded by an
+  // absolute low-Z cut alone. Keep the rounded outer edges for floor grooming.
+  if(/^(palm|foot|[FH][LR]digit)/.test(name) && z<10 && n[2]<-.48)return 5;
+  return 0;
+};
 const memberships=[];
 for(let i=0;i<count;i++){
   const [x,y,z]=points[i], w=Array(6).fill(0);
@@ -29,7 +56,7 @@ for(let i=0;i<count;i++){
   memberships.push(id);
   const wave=(Math.sin(x*.093+y*.117+z*.056)+1)*.5;
   const length=w.reduce((acc,v,k)=>acc+v*(ranges[k][0]+(ranges[k][1]-ranges[k][0])*wave),0);
-  const exposed=(id===4 && z<3 && normals[i][2]<-.45) || (id===0 && x<39);
+  const exposed=protectedIds[i]=protection(i);
   // Two signed components encode the flow's lateral and vertical deflections from rest +X.
   const lateral=id===5?0:Math.sign(y)*(id===2?.48:.14);
   const vertical=[-.12,-.9,-.52,-.65,-.75,-.16][id];
@@ -82,5 +109,5 @@ picked.forEach(list=>list.sort((a,b)=>b[1]-a[1]));
 const cards=[];
 for(let row=0;row<128;row++)for(const list of picked)if(list[row])cards.push(list[row][0]);
 writeFileSync(base+'coat-fields.bin',coat);
-writeFileSync(base+'coat-layout.json',JSON.stringify({version:1,sha,count,contacts,cards}));
+writeFileSync(base+'coat-layout.json',JSON.stringify({version:2,sha,count,contacts,cards,protected:Array.from(protectedIds.entries()).filter(([,kind])=>kind)}));
 console.log({sha,count,cards:cards.length,contacts:contacts.map(c=>[c.name,c.indices.length])});

@@ -1,0 +1,31 @@
+name: Coat quality checks
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, converted_to_draft, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  verify-coat:
+    name: verify-coat
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      COAT_REVISION: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npx --no-install playwright install --with-deps chromium webkit
+      - run: npm run verify:coat
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coat-automated-${{ github.event.pull_request.head.sha }}
+          path: test-results/verify-coat
+          if-no-files-found: warn

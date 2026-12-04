@@ -1,5 +1,6 @@
 import * as T from 'three';
 import {CoatField, LENGTH} from './coat-field.js';
+import {makeCorridor,projectContact,contactPatch} from './coat-surface.js';
 import {padWorld, pin} from './pose.js';
 
 const MODEL='def350995c970fe596bd7bb1a4bfaf16ecfbb41e796e5a62be300c59e93a1a91';
@@ -16,9 +17,10 @@ export function contactPressure(match,role,k){
   return .15;
 }
 export function validCoat(layout,bytes,modelSha) {
-  return layout?.version===1 && layout.sha===MODEL && modelSha===MODEL &&
+  return layout?.version===2 && layout.sha===MODEL && modelSha===MODEL &&
     layout.count===16571 && bytes?.length===layout.count*6 &&
     layout.cards?.length===768 && layout.cards.every(f=>Number.isInteger(f)&&f>=0&&f<18278) &&
+    Array.isArray(layout.protected) && layout.protected.every(([i,k])=>Number.isInteger(i)&&i>=0&&i<layout.count&&k>=1&&k<=5&&bytes[i*6+1]===0&&bytes[i*6+3]===0) &&
     layout.contacts?.length===2 && layout.contacts.every(c =>
       c.vertices?.length===3 && c.bary?.length===3 &&
       c.vertices.every(i=>Number.isInteger(i)&&i>=0&&i<layout.count) &&
@@ -55,7 +57,7 @@ function coatMaterial(source) {
       float along=dot(vCoatPos, normalize(vec3(1.,f)));
       float lines=sin(vCoatPos.y*3.4+vCoatPos.z*2.9-along*1.1+sin(along*.61));
       float fibers=lines*(1.-smoothstep(.22,1.6,fwidth(along)));
-      diffuseColor.rgb *= (1. + fibers*.105*vGroom.z) * (1.-.27*vCoat.y);
+      diffuseColor.rgb *= (1. + fibers*.105*vGroom.z) * (1.-.42*vCoat.y);
       `);
   };
   mat.customProgramCacheKey=()=> 'marmot-coat-v1';
@@ -88,14 +90,33 @@ export class ActorCoat {
     this.state=new T.BufferAttribute(new Float32Array(count*4),4).setUsage(T.DynamicDrawUsage);
     mesh.geometry.setAttribute('coatState',this.state);
     const groom=new Float32Array(count*3);
-    this.floor=[];
+    this.floor=[];this.tailUnderside=[];this.soles=new Map(['FL','FR','HL','HR'].map(n=>[n,[]]));
+    rig.actor.traverse(o=>{
+      if(!o.isSkinnedMesh)return;
+      const {position,normal,skinIndex,skinWeight}=o.geometry.attributes;
+      if(!skinIndex||!skinWeight)return;
+      for(let i=0;i<position.count;i++){
+        if(position.getZ(i)>22||normal.getZ(i)>-.25)continue;
+        let j=0;for(let k=1;k<4;k++)if(skinWeight.getComponent(i,k)>skinWeight.getComponent(i,j))j=k;
+        const name=(o.skeleton.bones[skinIndex.getComponent(i,j)]?.name??'').replace(/^A_/, '');
+        const match=/^(palm|foot)([LR])$|^([FH][LR])digit/.exec(name);
+        if(!match)continue;
+        const side=match[3]??((match[1]==='palm'?'F':'H')+match[2]);
+        // Dense plantar samples and the lowest original rim matter more than
+        // the single theoretical pad point; an exposed claw is never groomed.
+        if(i%3===0||position.getZ(i)<3)this.soles.get(side).push([o,i]);
+      }
+    });
     const p=mesh.geometry.attributes.position, normals=mesh.geometry.attributes.normal;
     for(let i=0;i<count;i++){
       const k=i*6,region=data.bytes[k];
       groom.set([(data.bytes[k+4]-127.5)/127.5,(data.bytes[k+5]-127.5)/127.5,data.bytes[k+3]/255],i*3);
       if (data.bytes[k+1] && (region>=4 || region===3) && (normals.getZ(i)<-.35) && (region===5 || p.getZ(i)<24))this.floor.push(i);
+      if(region===5&&normals.getZ(i)<-.5&&i%5===0)this.tailUnderside.push(i);
     }
     mesh.geometry.setAttribute('coatGroom',new T.BufferAttribute(groom,3));
+    this.cardVertices=[];
+    this.rootCache=Array.from({length:count},()=>null);
     const g=new T.BufferGeometry();
     this.cardP=new T.BufferAttribute(new Float32Array(cards.length*12),3).setUsage(T.DynamicDrawUsage);
     g.setAttribute('position',this.cardP);
@@ -104,6 +125,10 @@ export class ActorCoat {
     const uv=[],strand=[],indices=[],sourceUV=mesh.geometry.attributes.uv;
     for(const [i,face] of cards.entries()){
       const ids=[0,1,2].map(k=>mesh.geometry.index.getX(face*3+k));
+      const [r0,r1,r2]=ids.map(i=>V().fromBufferAttribute(p,i));
+      const u0=r1.sub(r0),v0=r2.sub(r0);
+      const uu=u0.lengthSq(),uv0=u0.dot(v0),vv=v0.lengthSq(),det=uu*vv-uv0*uv0;
+      this.cardVertices.push({ids,u0,v0,uu,uv:uv0,vv,det});
       const u=ids.reduce((s,v)=>s+sourceUV.getX(v)/3,0),v=ids.reduce((s,j)=>s+sourceUV.getY(j)/3,0);
       for(let k=0;k<4;k++)uv.push(u,v);
       strand.push(-1,0,1,0,-1,1,1,1);
@@ -176,6 +201,56 @@ export class ActorCoat {
     this.floor.forEach((i,k)=>set(i,Math.max(field.compression[i],this.floorState[k])));
     if(this.state.updateRanges.length)this.state.needsUpdate=true;
   }
+  soleZ(name){
+    let z=Infinity;
+    for(const [mesh,i] of this.soles.get(name)){
+      a.fromBufferAttribute(mesh.geometry.attributes.position,i);
+      mesh.applyBoneTransform(i,a);a.applyMatrix4(mesh.matrixWorld);
+      z=Math.min(z,a.z);
+    }
+    return z;
+  }
+  floorPose(mode){
+    // Only ease the visible soles above the ground plane. This is post-pose
+    // presentation; do not move match coordinates or change a recorded file.
+    const combat=mode==='battle'||mode==='paused';
+    if(!combat&&mode!=='intro'&&mode!=='finish'&&mode!=='result')return;
+    this.syncSkin();
+    for(const n of combat?['HL','HR']:['FL','FR','HL','HR']){
+      const z=this.soleZ(n);
+      if(z>=0)continue;
+      const limb=this.rig.limbs[n],p=padWorld(limb);
+      // Align the sole around its retained support point before lifting the
+      // leg. The authored head-down bite pitches the toe below that point.
+      const basis=limb.tip.parent.getWorldQuaternion(new T.Quaternion());
+      const authored=limb.tip.quaternion.clone();
+      let best=authored,bestZ=z;
+      const axis=new T.Vector3(0,1,0).applyQuaternion(this.rig.actor.getWorldQuaternion(new T.Quaternion())).applyQuaternion(basis.invert());
+      const trial=new T.Quaternion();
+      const at=angle=>{
+        limb.tip.quaternion.copy(trial.setFromAxisAngle(axis,angle)).multiply(authored);
+        this.syncSkin();
+        return this.soleZ(n);
+      };
+      if(z<-.20){
+        const pos=at(.04),neg=at(-.04);
+        const direction=pos>=neg?1:-1;
+        const derivative=Math.max(.001,Math.max(pos,neg)-z)/.04;
+        const angle=direction*clamp(-z/derivative,0,.38);
+        const now=at(angle);
+        if(now>bestZ){bestZ=now;best=limb.tip.quaternion.clone();}
+      }
+      limb.tip.quaternion.copy(best);
+      pin(limb,p);
+      this.syncSkin();
+      const penetration=this.soleZ(n);
+      if(penetration<0){
+        p.z+=Math.min(-penetration+.006,LENGTH*.026);
+        pin(limb,p);
+        this.syncSkin();
+      }
+    }
+  }
   setTail(t,dt){
     const pelvis=this.rig.byName.pelvis, now=pelvis.getWorldPosition(V()), rotation=pelvis.getWorldQuaternion(new T.Quaternion());
     const vel=V(), turn=V();
@@ -185,6 +260,14 @@ export class ActorCoat {
       if(q.w<0)q.set(-q.x,-q.y,-q.z,-q.w);
       turn.set(q.x,q.y,q.z);
     }
+    const original=this.tail.map((_,j)=>this.rig.byName['tail'+j].quaternion.clone());
+    const minTailZ=()=>{
+      this.syncSkin();
+      let min=Infinity;
+      for(const i of this.tailUnderside)min=Math.min(min,this.vertex(i,a).z);
+      return min;
+    };
+    const floorLimit=Math.min(0,minTailZ());
     for(const [j,angles] of this.tail.entries()){
       const bone=this.rig.byName['tail'+j],limit=[2,5,8][j]*Math.PI/180;
       if(dt>0){
@@ -197,22 +280,36 @@ export class ActorCoat {
       const end=this.rig.byName['tail'+Math.min(2,j+1)];
       if(end.getWorldPosition(b).z<Math.min(0,before))bone.quaternion.copy(base);
     }
+    if(minTailZ()<floorLimit-1e-4){
+      // Do not worsen an authored intersection. Leave the raw pose intact and
+      // track its own floor issue separately rather than raising the whole actor.
+      original.forEach((value,j)=>this.rig.byName['tail'+j].quaternion.copy(value));
+    }
     if(dt>0 || !this.previousPelvis)this.previousPelvis={now,rotation};
   }
   drawCards(limit){
     this.card.visible=limit>0;
     this.card.geometry.setDrawRange(0,limit*6);
     if(!limit)return;
-    const {mesh,data,state}=this, ids=mesh.geometry.index;
+    const {mesh,data,state,rootCache}=this,used=[];
     this.syncSkin();
     const normalize=(i)=> (data.bytes[i]-127.5)/127.5;
     for(let i=0;i<limit;i++){
-      const face=data.layout.cards[i], ia=ids.getX(face*3),ib=ids.getX(face*3+1),ic=ids.getX(face*3+2);
-      this.vertex(ia,a,state.getX(ia));this.vertex(ib,b,state.getX(ib));this.vertex(ic,c,state.getX(ic));
+      const {ids:[ia,ib,ic],u0,v0,uu,uv,vv,det}=this.cardVertices[i];
+      const point=(id,out)=>{
+        if(!rootCache[id]){rootCache[id]=this.vertex(id,V(),state.getX(id));used.push(id);}
+        out.copy(rootCache[id]);
+      };
+      point(ia,a);point(ib,b);point(ic,c);
       center.copy(a).add(b).add(c).multiplyScalar(1/3);
       n.crossVectors(edge.subVectors(b,a),x.subVectors(c,a)).normalize();
       f.set(1,normalize(ia*6+4)+state.getZ(ia),normalize(ia*6+5)+state.getW(ia));
-      f.transformDirection(mesh.matrixWorld).addScaledVector(n,-f.dot(n));
+      // Lift the authored direction into the posed triangle's tangent basis, not
+      // the body transform alone; a bent wrist needs the same groom rotation.
+      const uf=f.dot(u0),vf=f.dot(v0);
+      if(det>1e-8)f.copy(edge).multiplyScalar((uf*vv-vf*uv)/det).addScaledVector(x,(vf*uu-uf*uv)/det);
+      else f.copy(edge);
+      f.addScaledVector(n,-f.dot(n));
       if(f.lengthSq()<.00001)f.copy(edge);
       f.normalize();
       const pressure=(state.getY(ia)+state.getY(ib)+state.getY(ic))/3;
@@ -226,14 +323,15 @@ export class ActorCoat {
         this.cardN.setXYZ(i*4+k,local.x,local.y,local.z);
       }
     }
+    for(const id of used)rootCache[id]=null;
     for(const attr of [this.cardP,this.cardN]){
       attr.clearUpdateRanges();attr.addUpdateRange(0,limit*12);attr.needsUpdate=true;
     }
   }
 }
 export class DuelCoat {
-  constructor(rigs,data,scene){this.actors=rigs.map(r=>new ActorCoat(r,data,scene));this.contacts=data.layout.contacts;this.quality=new CoatQuality();this.reset();}
-  reset(){this.t=0;this.last=null;this.mode=null;this.before=null;this.prior=new Map();this.contacting=new Set();this.actors.forEach(a=>{a.reset();a.lastFloor=null;a.floorState?.fill(0);});this.quality.reset();}
+  constructor(rigs,data,scene){this.actors=rigs.map(r=>new ActorCoat(r,data,scene));this.contacts=data.layout.contacts;this.graphs=this.contacts.map(c=>makeCorridor(this.actors[0].mesh,data.bytes,c));this.quality=new CoatQuality();this.reset();}
+  reset(){this.t=0;this.last=null;this.mode=null;this.before=null;this.prior=new Map();this.active=new Map();this.contacting=new Set();this.actors.forEach(a=>{a.reset();a.lastFloor=null;a.floorState?.fill(0);});this.quality.reset();}
   beforePin(){this.before=this.actors.map(a=>this.contacts.map(c=>padWorld(a.rig.limbs[c.name])));}
   apply(mode,elapsed,match){
     const keyed=mode==='battle'||mode==='paused';
@@ -242,7 +340,7 @@ export class DuelCoat {
     const dt=this.mode===family && mode!=='paused' ? clamp(time-this.last,0,250):0;
     if(this.mode!==family)this.actors.forEach(a=>{a.previousPelvis=null;});
     this.mode=family;this.last=time;this.t+=dt;
-    this.actors.forEach(a=>{a.setTail(this.t,dt);a.syncSkin();});
+    this.actors.forEach(a=>{a.floorPose(mode);a.setTail(this.t,dt);a.syncSkin();});
     const targets=[[],[]], links=[];
     if(keyed)for(const [role,a] of this.actors.entries()){
       const other=this.actors[1-role];
@@ -251,19 +349,37 @@ export class DuelCoat {
         const surface=other.surface(cn), pad=padWorld(limb), gap=pad.distanceTo(surface.p);
         const isHeld=this.contacting.has(key);
         const threshold=LENGTH*(isHeld?.006:.003);
-        if(paw.mode==='regrip'||gap>threshold){if(mode!=='paused'){this.prior.delete(key);this.contacting.delete(key);}continue;}
+        if(paw.mode==='regrip'||gap>threshold){if(mode!=='paused'){this.prior.delete(key);this.active.delete(key);this.contacting.delete(key);}continue;}
         if(mode!=='paused')this.contacting.add(key);
         const raw=this.before?.[role]?.[k]??pad;
-        // Measure tangential relative motion before aligning the two paws to the surface.
-        const relative=raw.clone().sub(surface.p), prior=this.prior.get(key);
-        const slide=prior?relative.clone().sub(prior):V();
-        slide.addScaledVector(surface.normal,-slide.dot(surface.normal));
-        const torque=slide.length()>LENGTH*.04?V():slide.multiplyScalar(.75);
-        if(dt>0||!prior)this.prior.set(key,relative);
-        const axes=other.slideFrame(cn);
+        const graph=this.graphs[k];
+        const inverse=other.rig.actor.matrixWorld.clone().invert();
+        const relative=raw.clone().applyMatrix4(inverse).sub(surface.p.clone().applyMatrix4(inverse));
+        let previous=this.prior.get(key);
+        if(!previous)previous={rest:relative,last:relative};
+        const localShift=relative.clone().sub(previous.rest);
+        const shift=localShift.clone().transformDirection(other.rig.actor.matrixWorld).multiplyScalar(localShift.length());
+        shift.addScaledVector(surface.normal,-shift.dot(surface.normal));
+        shift.clampLength(0,LENGTH*.028);
+        const goal=surface.p.clone().add(shift);
+        // Reproject only on the connected strip; a far reachable point must not yank the
+        // wrist out of the authored pose. The old pin remains the neutral fallback.
+        const cache=new Map();
+        const posed=i=>cache.get(i)??cache.set(i,other.vertex(i,V())).get(i);
+        const projected=projectContact(graph,posed,goal,this.active.get(key)?.face,surface.p);
+        const contact=mode==='paused'?(this.active.get(key)??cn):projected;
+        const travel=relative.clone().sub(previous.last);
+        const torque=travel.clone().transformDirection(other.rig.actor.matrixWorld)
+          .multiplyScalar(travel.length()*Math.min(3,16/Math.max(1,dt)));
+        torque.addScaledVector(surface.normal,-torque.dot(surface.normal));
+        if(mode!=='paused'&&(dt>0||!this.prior.has(key))) {
+          this.prior.set(key,{rest:previous.rest,last:relative});
+          this.active.set(key,contact);
+        }
+        const axes=other.slideFrame(contact);
         const pressure=contactPressure(match,role,k);
-        targets[1-role].push({...cn,pressure,slide:axes.map(axis=>clamp(torque.dot(axis),-1,1))});
-        links.push({role,cn,limb});
+        targets[1-role].push({...contactPatch(graph,contact),pressure,slide:axes.map(axis=>clamp(torque.dot(axis),-1,1))});
+        links.push({role,cn:contact,limb});
       }
     }
     if(mode!=='paused')this.actors.forEach((a,i)=>a.update(this.t,targets[i]));
@@ -273,7 +389,7 @@ export class DuelCoat {
       const target=other.surface(cn,true).p;
       // Refuse a large visual correction if the old pose is already outside the validated range.
       const base=padWorld(limb);
-      if(base.distanceTo(target)<LENGTH*.016){
+      if(base.distanceTo(target)<LENGTH*.055){
         pin(limb,target);
         this.actors[role].syncSkin();
       }

@@ -4,6 +4,7 @@ import {readFile,mkdir,writeFile} from 'node:fs/promises';
 import {resolve,extname,sep} from 'node:path';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
+const revision=process.env.COAT_REVISION??'unbound-local';
 const dest=resolve(process.env.COAT_EVIDENCE??'test-results/coat');
 
 await mkdir(dest,{recursive:true});
@@ -38,6 +39,54 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     if(mode!==trace.at(-1)?.mode)trace.push({mode,now,position:match?.position,result:match?.result});
   };
   window.coatStats=()=>({active:!!arena?.coat, intervals,delay,trace,level:arena?.coat?.quality.level});
+  window.runCoatBenchmark=async(ms=30000)=>{
+    // Diagnostic only. Keep the camera and context fixed and replay the same
+    // nine-second active excerpt repeatedly, resetting only between excerpts.
+    locked=true;
+    const intervals=[],latencies=[];
+    let start,measureStart,prior,round=-1,m,prevElapsed,trigger,shoulder,frames;
+    let interruption=null;
+    const invalidate=()=>{interruption='visibility changed'};
+    document.addEventListener('visibilitychange',invalidate);
+    try{
+      await new Promise((done,reject)=>{
+        const tick=stamp=>{
+          if(interruption || document.hidden)return reject(Error(interruption??'hidden'));
+          start??=stamp;
+          const age=stamp-start;
+          const cycle=Math.floor(age/9000),elapsed=Math.round(age-cycle*9000);
+          if(cycle!==round){
+            round=cycle;arena.reset();m=new Match();prevElapsed=-1;trigger=null;frames=0;
+          }
+          const cmds=[{t:1300,actor:0,side:1,action:'push'},{t:1400,actor:0,side:0,action:'regrip'},
+            {t:3400,actor:1,side:0,action:'push'},{t:3400,actor:0,side:1,action:'push'}];
+          if(elapsed>=1300&&prevElapsed<1300){
+            shoulder=arena.rigs[0].byName.scapulaR.quaternion.clone();trigger=stamp;
+          }
+          m.advanceTo(elapsed,cmds.filter(c=>c.t>prevElapsed&&c.t<=elapsed));
+          draw.call(arena,'battle',elapsed,m,0);
+          if(trigger!==null){
+            frames++;
+            if(shoulder.angleTo(arena.rigs[0].byName.scapulaR.quaternion)>.01){
+              if(age>=1000)latencies.push({frames,ms:stamp-trigger});trigger=null;
+            }
+          }
+          if(age>=1000){
+            if(measureStart===undefined)measureStart=stamp;
+            else intervals.push(stamp-prior);
+          }
+          prior=stamp;prevElapsed=elapsed;
+          if(measureStart!==undefined&&stamp-measureStart>=ms){done();return;}
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+      const sorted=intervals.slice().sort((a,b)=>a-b);
+      return {sampleMs:intervals.reduce((sum,ms)=>sum+ms,0),p95:sorted[Math.ceil(sorted.length*.95)-1],
+        frames:intervals.length,latencies,quality:arena.coat?.quality.level??0,
+        width:innerWidth,height:innerHeight,dpr:devicePixelRatio,phase,ua:navigator.userAgent};
+    }finally{document.removeEventListener('visibilitychange',invalidate);}
+  };
   window.captureAngle=(i,role=0)=>{
     if(!arena)return; locked=true;
     const p=arena.pose; arena.reset();
@@ -74,7 +123,7 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
       [0,1].flatMap(actor=>[0,1].map(side=>({actor,side,action:'push',t:0})));
     if(continuous){m.advanceTo(t,t?[]:commands);draw.call(arena,'battle',t,m,0);}
     else for(let until=0;until<=t;until+=20){m.advanceTo(until,until?[]:commands);draw.call(arena,'battle',until,m,0);}
-    return {position:m.position,counters:m.counters,events:m.events,contacts:arena.coat?[...arena.coat.contacting]:[]};
+    return {position:m.position,counters:m.counters,events:m.events,contacts:arena.coat?[...arena.coat.contacting]:[],faces:arena.coat?[...arena.coat.active].map(([key,c])=>[key,c.face]):[],pressure:arena.coat?arena.coat.actors.map(a=>Math.max(...a.field.pressure)):[]};
   };
 `},bundle:true,format:'esm',write:false})).outputFiles[0].text;
 const serve=createServer(async(req,res)=>{
@@ -158,6 +207,27 @@ try{
       }
     }
     await page.close();
+  }else if(mode==='verify'){
+    const rows=[];
+    for(const [width,height] of [[402,700],[700,402]]){
+      const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
+      await start(page,'full');
+      await freezeBattle(page);
+      for(const [kind,mirror,light] of [['grip',false,false],['grip',true,true],['clash',false,true]]){
+        const log=[];
+        for(let t=0;t<=1100;t+=50)log.push(await page.evaluate(([kind,t,mirror,light])=>captureDuel(kind,t,mirror,light,true),[kind,t,mirror,light]));
+        const role=mirror?1:0;
+        assert.ok(log.some(row=>row.pressure.some(p=>p>.15)), 'played but no render pressure');
+        if(kind==='grip'){
+          assert.ok(log[2].contacts.includes(role*2+(mirror?0:1)), 'other hand lost grip');
+          assert.ok(!log[2].contacts.includes(role*2+(mirror?1:0)), 'released hand still held');
+        }else assert.ok(log.some(row=>row.events.filter(e=>e.type==='clash').length===2));
+        rows.push({kind,mirror,light,width,height,log});
+      }
+      await page.screenshot({path:dest+'/combined-'+width+'.png'});
+      await page.close();
+    }
+    await writeFile(dest+'/combined.json',JSON.stringify({revision,rows},null,2));
   }else if(mode==='restore'){
     const page=await b.newPage({viewport:{width:402,height:700},hasTouch:true,locale:'ja-JP'});
     await start(page,'full');
@@ -185,15 +255,10 @@ try{
     for(const [width,height] of [[402,700],[700,402]])for(let trial=1;trial<=Number(process.env.COAT_TRIALS??3);trial++)for(const variant of ['base','fur','full']){
       const page=await b.newPage({viewport:{width,height},locale:'ja-JP'});
       await start(page,variant);
-      await page.locator('#start').click();
-      await page.getByRole('button',{name:'導入を飛ばす'}).click();
-      await page.waitForSelector('#game[data-mode=battle]');
-      await page.waitForTimeout(500);
-      await page.locator('#pads [data-side="1"][data-action=push]').click();
-      await page.waitForTimeout(Number(process.env.COAT_SAMPLE_MS??30000));
-      const s=await page.evaluate(()=>coatStats());
-      const durations=s.intervals.slice().sort((a,b)=>a-b),p95=durations[Math.ceil(.95*durations.length)-1];
-      rows.push({width,height,trial,variant,p95,shoulder:s.delay,n:durations.length,level:s.level,battleMs:s.trace.find(t=>t.mode==='finish')?.now-s.trace.find(t=>t.mode==='battle')?.now,note:'software renderer; match may end before 30s; not device acceptance'});
+      const minMs=Number(process.env.COAT_SAMPLE_MS??30000);
+      const s=await page.evaluate(ms=>runCoatBenchmark(ms),minMs);
+      assert.ok(s.sampleMs>=minMs && s.latencies.length>0);
+      rows.push({...s,width,height,trial,variant,revision,note:'Linux renderer, deterministic active excerpts; not physical touch/display latency'});
       await writeFile(dest+'/perf.json',JSON.stringify(rows,null,2));
       await page.close();
     }
