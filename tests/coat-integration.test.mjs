@@ -71,3 +71,55 @@ test('performance downgrade needs two slow windows and does not oscillate upward
   for(let t=5120;t<10000;t+=16)q.sample(t);
   assert.equal(q.level,256);
 });
+
+test('a hit remains a short pressure pulse after the rules transition the paw to recover',async()=>{
+  const {contactPressure}=await import('../src/view/coat.js');
+  const m=new Match();
+  m.advanceTo(500,[{actor:0,side:1,action:'push',t:0}]);
+  assert.equal(m.paws[0][1].mode,'recover');
+  assert.equal(contactPressure(m,0,1),1);
+  assert.notEqual(contactPressure(m,0,0),1);
+  assert.notEqual(contactPressure(m,1,0),1);
+});
+
+test('mirrored trial keeps winner, position, return counts and events with either rendering mode',()=>{
+  const input=[{actor:0,side:1,action:'push',t:25},{actor:1,side:0,action:'guard',t:20},{actor:1,side:0,action:'up',t:600},{actor:0,side:0,action:'regrip',t:40},{actor:1,side:1,action:'push',t:40}];
+  const rows=[];
+  for(const mirror of [false,true])for(const hz of [30,60,120]){
+    const commands=input.map(c=>mirror?{...c,actor:1-c.actor,side:1-c.side}:c);
+    const expected=new Match();expected.advanceTo(30000,commands);
+    const m=new Match(),pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+    const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);coat.quality.level=0;
+    pose.beforeCoatPin=()=>coat.beforePin();
+    const tip=coat.actors.map(a=>{
+      const ids=a.mesh.geometry.attributes.position;
+      let best=0,x=-Infinity;
+      for(let i=0;i<ids.count;i++)if(bytes[i*6]===5&&ids.getX(i)>x){best=i;x=ids.getX(i);}
+      return best;
+    });
+    const samples=[],schedule=new Set([...Array.from({length:Math.ceil(hz*1.2)},(_,i)=>Math.round(i*1000/hz)),200,400,600,800,1000,1200]);
+    let cursor=0;
+    for(const t of [...schedule].sort((a,b)=>a-b)){
+      const due=commands.filter((p)=>p.t>=cursor&&p.t<=t);cursor=t+1;
+      m.advanceTo(t,due);pose.apply('battle',t,m,0);coat.apply('battle',t,m);
+      if(t%200===0)samples.push(coat.actors.map((a,i)=>a.vertex(tip[i],a.rig.actor.position.clone()).toArray()));
+    }
+    m.advanceTo(30000);assert.deepEqual([m.position,m.result,m.counters,m.events],[expected.position,expected.result,expected.counters,expected.events]);
+    rows.push({mirror,hz,samples});
+  }
+  let max=0;
+  for(const {mirror,hz,samples} of rows){
+    const other=rows.find(r=>r.mirror===mirror&&r.hz===120);
+    samples.forEach((row,i)=>row.forEach((p,j)=>max=Math.max(max,Math.hypot(...p.map((x,k)=>x-other.samples[i][j][k]))/LENGTH)));
+  }
+  console.log({maximumTailDifferencePercentL:max*100});
+  assert.ok(max<=.002, 'tail endpoint drift '+max*100+'% L');
+});
+
+test('sustained long draw frames downshift; resetting a suspended interval is not a sample',()=>{
+  const q=new CoatQuality();
+  for(let t=0;t<5900;t+=300)q.sample(t);
+  assert.equal(q.level,256);
+  q.reset();q.sample(60000);q.sample(60016);
+  assert.equal(q.level,256);
+});

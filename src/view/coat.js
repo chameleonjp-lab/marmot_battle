@@ -5,6 +5,16 @@ import {padWorld, pin} from './pose.js';
 const MODEL='def350995c970fe596bd7bb1a4bfaf16ecfbb41e796e5a62be300c59e93a1a91';
 const clamp=(n,lo=0,hi=1)=>Math.min(hi,Math.max(lo,n));
 const V=()=>new T.Vector3();
+export function contactPressure(match,role,k){
+  const paw=match.paws[role][k], contact=role===0?k:1-k;
+  const impact=match.events.findLast(e=>e.contact===contact && match.now-e.t<90 &&
+    (e.type==='clash'||(e.actor===role&&['hit','counter'].includes(e.type))));
+  if(impact)return 1;
+  const age=Math.max(0,match.now-paw.since);
+  if(paw.mode==='push')return .15+.70*clamp(age/500);
+  if(paw.mode==='guard'||paw.mode==='return')return .35;
+  return .15;
+}
 export function validCoat(layout,bytes,modelSha) {
   return layout?.version===1 && layout.sha===MODEL && modelSha===MODEL &&
     layout.count===16571 && bytes?.length===layout.count*6 &&
@@ -21,7 +31,7 @@ export class CoatQuality {
   sample(t){
     if(this.start===null)this.start=t;
     const dt=this.last===null?0:t-this.last;this.last=t;
-    if(dt<=0||dt>250){this.samples=[];this.window=null;this.bad=0;return;}
+    if(dt<=0){this.samples=[];this.window=null;this.bad=0;return;}
     if(t-this.start<1000)return;
     if(this.window===null)this.window=t;
     this.samples.push(dt);
@@ -44,7 +54,7 @@ function coatMaterial(source) {
       vec2 f=vGroom.xy+vec2(vCoat.z,vCoat.w)*.48;
       float along=dot(vCoatPos, normalize(vec3(1.,f)));
       float lines=sin(vCoatPos.y*3.4+vCoatPos.z*2.9-along*1.1+sin(along*.61));
-      float fibers=lines*(1.-smoothstep(.15,1.6,fwidth(along)));
+      float fibers=lines*(1.-smoothstep(.22,1.6,fwidth(along)));
       diffuseColor.rgb *= (1. + fibers*.105*vGroom.z) * (1.-.27*vCoat.y);
       `);
   };
@@ -57,9 +67,9 @@ function cardMaterial(map) {
     s.vertexShader=s.vertexShader.replace('#include <common>','#include <common>\nattribute vec2 strand; varying vec2 vStrand;').replace('#include <begin_vertex>','#include <begin_vertex>\nvStrand=strand;');
     s.fragmentShader=s.fragmentShader.replace('#include <common>','#include <common>\nvarying vec2 vStrand;').replace('#include <alphatest_fragment>',`
       float width = 1. - vStrand.y * .9;
-      diffuseColor.a *= (1.-smoothstep(width*.62,width,abs(vStrand.x))) * smoothstep(1.,.40,vStrand.y);
+      diffuseColor.a *= (1.-smoothstep(width*.62,width,abs(vStrand.x))) * (1.-smoothstep(.40,1.,vStrand.y));
       #include <alphatest_fragment>
-    `.replace('smoothstep(1.,.40,vStrand.y)','(1.-smoothstep(.40,1.,vStrand.y))'));
+    `);
   };
   m.customProgramCacheKey=()=> 'marmot-strand-v1';
   return m;
@@ -89,6 +99,8 @@ export class ActorCoat {
     const g=new T.BufferGeometry();
     this.cardP=new T.BufferAttribute(new Float32Array(cards.length*12),3).setUsage(T.DynamicDrawUsage);
     g.setAttribute('position',this.cardP);
+    this.cardN=new T.BufferAttribute(new Float32Array(cards.length*12),3).setUsage(T.DynamicDrawUsage);
+    g.setAttribute('normal',this.cardN);
     const uv=[],strand=[],indices=[],sourceUV=mesh.geometry.attributes.uv;
     for(const [i,face] of cards.entries()){
       const ids=[0,1,2].map(k=>mesh.geometry.index.getX(face*3+k));
@@ -100,13 +112,11 @@ export class ActorCoat {
     g.setIndex(indices);g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));g.setAttribute('strand',new T.Float32BufferAttribute(strand,2));
     this.card=new T.Mesh(g,cardMaterial(mesh.material.map));
     this.card.frustumCulled=false;scene.add(this.card);
-    this.floorWeights=new Float32Array(this.floor.length);
     this.previousPelvis=null;this.tail=[V(),V(),V()];
-    this.plants=[];
   }
   reset(){
-    this.field.reset();this.state.array.fill(0);this.state.needsUpdate=true;
-    this.previousPelvis=null;this.tail.forEach(v=>v.set(0,0,0));this.plants=[];
+    this.field.reset();this.state.array.fill(0);this.state.clearUpdateRanges();this.state.needsUpdate=true;
+    this.previousPelvis=null;this.tail.forEach(v=>v.set(0,0,0));
   }
   length(i){return this.data.bytes[i*6+1]/255*.012*LENGTH;}
   vertex(i,out,depth=0){
@@ -125,6 +135,20 @@ export class ActorCoat {
     if(deformed)center.addScaledVector(n,vs.reduce((s,i,k)=>s+this.length(i)*(1-.6*this.state.getY(i))*cn.bary[k],0));
     return {p:center.clone(),normal:n.clone()};
   }
+  slideFrame(cn){
+    const [ia,ib,ic]=cn.vertices;
+    // Map posed displacement into a frame with a defined direction in bind space.
+    const p=this.mesh.geometry.attributes.position;
+    const ra=V().fromBufferAttribute(p,ia),rb=V().fromBufferAttribute(p,ib),rc=V().fromBufferAttribute(p,ic);
+    const pa=this.vertex(ia,V()),pb=this.vertex(ib,V()),pc=this.vertex(ic,V());
+    const edges=[[rb.sub(ra),pb.sub(pa)],[rc.sub(ra),pc.sub(pa)]];
+    const tangent=k=>{
+      const dir=V();
+      for(const [rest,posed] of edges)dir.addScaledVector(posed,rest.getComponent(k)/Math.max(rest.lengthSq(),1e-6));
+      return dir.normalize();
+    };
+    return [tangent(1),tangent(2)];
+  }
   update(t,paws){
     this.mesh.updateWorldMatrix(true,false);
     const field=this.field;
@@ -136,12 +160,16 @@ export class ActorCoat {
     this.floor.forEach((i,k)=>{
       const d=this.vertex(i,a).z;
       const p=clamp(1-Math.max(0,d)/Math.max(.02,this.length(i)));
-      this.floorWeights[k]=p;
       this.floorState[k]=p+(this.floorState[k]-p)*2**(-dt/(p>this.floorState[k]?35:110));
     });
-    for(const i of changed)this.state.setXYZW(i,field.depth(i),field.compression[i],field.slope[i*2],field.slope[i*2+1]);
-    this.floor.forEach((i,k)=>this.state.setXYZW(i,field.depth(i),Math.max(field.compression[i],this.floorState[k]),field.slope[i*2],field.slope[i*2+1]));
-    this.state.needsUpdate=true;
+    const set=(i,compression)=>{
+      const depth=field.depth(i),y=field.slope[i*2],z=field.slope[i*2+1];
+      if(Math.abs(this.state.getX(i)-depth)+Math.abs(this.state.getY(i)-compression)+Math.abs(this.state.getZ(i)-y)+Math.abs(this.state.getW(i)-z)<1e-6)return;
+      this.state.setXYZW(i,depth,compression,y,z);this.state.addUpdateRange(i*4,4);
+    };
+    for(const i of changed)set(i,field.compression[i]);
+    this.floor.forEach((i,k)=>set(i,Math.max(field.compression[i],this.floorState[k])));
+    if(this.state.updateRanges.length)this.state.needsUpdate=true;
   }
   setTail(t,dt){
     const pelvis=this.rig.byName.pelvis, now=pelvis.getWorldPosition(V()), rotation=pelvis.getWorldQuaternion(new T.Quaternion());
@@ -186,12 +214,16 @@ export class ActorCoat {
       const len=(this.length(ia)+this.length(ib)+this.length(ic))/3*(1-.6*pressure);
       tip.copy(center).addScaledVector(n,len*(.73-.36*pressure)).addScaledVector(f,len*(.64+.34*pressure));
       edge.crossVectors(n,f).normalize().multiplyScalar(.18+len*.16);
+      local.crossVectors(edge,x.subVectors(tip,center)).normalize();
       for(let k=0;k<4;k++){
         x.copy(k<2?center:tip).addScaledVector(edge,(k%2?1:-1)*(k<2?1:.19));
         this.cardP.setXYZ(i*4+k,x.x,x.y,x.z);
+        this.cardN.setXYZ(i*4+k,local.x,local.y,local.z);
       }
     }
-    this.cardP.needsUpdate=true; this.card.geometry.computeVertexNormals();
+    for(const attr of [this.cardP,this.cardN]){
+      attr.clearUpdateRanges();attr.addUpdateRange(0,limit*12);attr.needsUpdate=true;
+    }
   }
 }
 export class DuelCoat {
@@ -203,6 +235,7 @@ export class DuelCoat {
     const time=keyed?match.now:elapsed;
     const family=keyed?'battle':mode==='result'?'finish':mode;
     const dt=this.mode===family && mode!=='paused' ? clamp(time-this.last,0,250):0;
+    if(this.mode!==family)this.actors.forEach(a=>{a.previousPelvis=null;});
     this.mode=family;this.last=time;this.t+=dt;
     this.actors.forEach(a=>{a.setTail(this.t,dt);a.mesh.updateWorldMatrix(true,false);});
     const targets=[[],[]], links=[];
@@ -222,11 +255,9 @@ export class DuelCoat {
         slide.addScaledVector(surface.normal,-slide.dot(surface.normal));
         const torque=slide.length()>LENGTH*.04?V():slide.multiplyScalar(.75);
         if(dt>0||!prior)this.prior.set(key,relative);
-        const age=Math.max(0,match.now-(paw.since??paw.t??match.now));
-        const contact=role===0?k:1-k;
-        const impact=match.events.findLast(e=>e.contact===contact&&['hit','counter','clash'].includes(e.type)&&match.now-e.t<90);
-        const pressure=impact&&paw.mode==='push'?1:paw.mode==='push'?.15+.70*clamp(age/500):paw.mode==='guard'?.35:.15;
-        targets[1-role].push({...cn,pressure,slide:[clamp(torque.y,-1,1),clamp(torque.z,-1,1)]});
+        const axes=other.slideFrame(cn);
+        const pressure=contactPressure(match,role,k);
+        targets[1-role].push({...cn,pressure,slide:axes.map(axis=>clamp(torque.dot(axis),-1,1))});
         links.push({role,cn,limb});
       }
     }
