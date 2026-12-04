@@ -299,11 +299,11 @@ footer {
     font-size: 0.81rem;
   }
   #game[data-mode='battle'] footer,
-  #game[data-mode='paused'] footer:has(#pads:not([hidden])) {
+  #game[data-mode='paused'][data-pause-scene='battle'] footer {
     padding: 0;
   }
   #game[data-mode='battle'] #field,
-  #game[data-mode='paused']:has(#pads:not([hidden])) #field {
+  #game[data-mode='paused'][data-pause-scene='battle'] #field {
     margin: 0 clamp(100px, 20vw, 162px) 6px;
     border-radius: 12px;
   }
@@ -335,8 +335,28 @@ footer {
   #options button {
     min-height: 44px;
   }
-  #game[data-mode='paused'] #status {
+  #game[data-mode='paused'][data-pause-scene='battle'] #options {
     position: absolute;
+    left: max(6px, env(safe-area-inset-left));
+    right: max(6px, env(safe-area-inset-right));
+    bottom: max(10px, env(safe-area-inset-bottom));
+    justify-content: space-between;
+    pointer-events: none;
+  }
+  #game[data-mode='paused'][data-pause-scene='battle'] #options button {
+    width: min(calc(20vw - 13px), 149px);
+    min-width: 0;
+    padding-inline: 5px;
+    pointer-events: auto;
+  }
+  #game[data-mode='paused'][data-pause-scene='battle']:has(#pads:not([hidden])) #options {
+    bottom: auto;
+    top: calc(max(0px, env(safe-area-inset-top)) + 54px);
+    justify-content: flex-end;
+  }
+  #game[data-mode='paused'][data-pause-scene='battle'] #status {
+    position: absolute;
+    margin: 0;
     left: 23%;
     right: 23%;
     bottom: 5px;

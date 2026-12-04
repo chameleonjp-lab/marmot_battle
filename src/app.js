@@ -77,6 +77,8 @@ function present() {
     home = mode === 'home',
     fighting = mode === 'battle',
     paused = mode === 'paused';
+  if (paused) $('game').dataset.pauseScene = suspendedScene?.scene ?? 'battle';
+  else delete $('game').dataset.pauseScene;
   document.documentElement.lang = lang;
   document.title = s.title;
   $('language').value = lang;

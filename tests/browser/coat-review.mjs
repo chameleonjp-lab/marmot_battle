@@ -495,6 +495,48 @@ try{
     for(const f of frames)for(const r of f.rows)
       assert.ok(r.min[1]>=2&&r.min[0]>=2&&r.max[1]<=f.canvas[1]-2&&r.max[0]<=f.canvas[0]-2,
         'actor is cropped: '+JSON.stringify(f));
+  }else if(mode==='pause-framing'){
+    const rows=[];
+    for(const [width,height] of [[700,402],[852,393]]){
+      const page=await b.newPage({viewport:{width,height},locale:'ja-JP',hasTouch:true});
+      await start(page,'full');
+      const time=new Date('2026-12-04T14:00:00Z');
+      await page.clock.install({time});await page.clock.pauseAt(new Date(time.valueOf()+2000));
+      const frame=()=>page.locator('#field').evaluate(o=>{const {x,y,width,height}=o.getBoundingClientRect();return [x,y,width,height];});
+      await page.locator('#start').dispatchEvent('click');
+      await page.getByRole('button',{name:'導入を飛ばす'}).dispatchEvent('click');
+      await page.clock.fastForward(50);
+      const before=await frame();
+      await page.locator('#pause').dispatchEvent('click');
+      assert.equal(await page.locator('#game').getAttribute('data-mode'),'paused');
+      assert.equal(await page.locator('#pads').isVisible(),false);
+      const pause=await frame();
+      const reach=await page.locator('#options button').evaluateAll(buttons=>buttons.map(b=>{
+        const r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }));
+      await page.screenshot({path:dest+'/pause-framing-'+width+'.png'});
+      await page.getByRole('button',{name:'再開',exact:true}).dispatchEvent('click');await page.clock.fastForward(60);
+      const resume=await frame();
+      await page.keyboard.down('a');
+      await page.clock.fastForward(80);
+      await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+      assert.equal(await page.locator('#game').getAttribute('data-mode'),'paused');
+      assert.equal(await page.locator('#pads').isVisible(),true);
+      const guarding=await frame();
+      const guardReach=await page.locator('#options button,#pads button:not([disabled])').evaluateAll(buttons=>buttons.map(b=>{
+        const r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }));
+      rows.push({width,height,before,pause,resume,guarding,reach,guardReach});
+      await page.close();
+    }
+    await writeFile(dest+'/pause-framing.json',JSON.stringify({revision,rows},null,2));
+    for(const r of rows){
+      assert.deepEqual(r.pause,r.before,'pause reframed a live match: '+JSON.stringify(r));
+      assert.deepEqual(r.resume,r.before);
+      assert.deepEqual(r.reach,[true,true]);
+      assert.deepEqual(r.guarding,r.before);
+      assert.deepEqual(r.guardReach,[true,true]);
+    }
   }else if(mode==='opening-framing'){
     const frames=[];
     for(const [width,height] of [[402,700],[700,402],[852,393]]){
