@@ -14,7 +14,8 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
   import {Match} from './src/battle/match.js';
   import './src/app.js';
   const draw=Arena.prototype.draw;
-  const phase=location.pathname.includes('/fur/')?'fur':'full';
+  const phase=location.pathname.includes('/fur/')?'fur':location.pathname.includes('/base/')?'base':'full';
+  let furBudget=768;
   let arena,locked,tap,shoulder,delay,prev;
   const intervals=[], trace=[];
   document.addEventListener('pointerdown',e=>{
@@ -27,7 +28,7 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     if(locked)return;
     if(phase==='fur'&&this.coat&&!this.visualOnly){
       this.visualOnly=true;
-      this.coat.apply=(mode,elapsed)=>this.coat.actors.forEach(a=>a.drawCards(768));
+      this.coat.apply=(mode,elapsed)=>this.coat.actors.forEach(a=>a.drawCards(furBudget));
     }
     draw.call(this,mode,elapsed,match,round);
     const now=performance.now();
@@ -39,19 +40,28 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     if(mode!==trace.at(-1)?.mode)trace.push({mode,now,position:match?.position,result:match?.result});
   };
   window.coatStats=()=>({active:!!arena?.coat, intervals,delay,trace,level:arena?.coat?.quality.level});
-  window.runCoatBenchmark=async(ms=30000)=>{
+  window.runCoatBenchmark=async(ms=30000,budget=768)=>{
     // Diagnostic only. Keep the camera and context fixed and replay the same
     // nine-second active excerpt repeatedly, resetting only between excerpts.
+    if(![768,256,0].includes(budget))throw Error('Unsupported fixed coat budget');
     locked=true;
+    furBudget=budget;
+    if(arena.coat){arena.coat.quality.sample=()=>{};arena.coat.quality.level=budget;}
+    const initial={width:innerWidth,height:innerHeight,dpr:devicePixelRatio};
     const intervals=[],latencies=[];
     let start,measureStart,prior,round=-1,m,prevElapsed,trigger,shoulder,frames;
     let interruption=null;
     const invalidate=()=>{interruption='visibility changed'};
     document.addEventListener('visibilitychange',invalidate);
+    const canvas=arena.canvas;
+    const lost=()=>{interruption='WebGL context lost'};
+    canvas.addEventListener('webglcontextlost',lost);
+    if(!arena.renderer.getContext()||arena.renderer.getContext().isContextLost())throw Error('WebGL unavailable');
     try{
       await new Promise((done,reject)=>{
         const tick=stamp=>{
-          if(interruption || document.hidden)return reject(Error(interruption??'hidden'));
+          if(interruption || document.hidden || initial.width!==innerWidth || initial.height!==innerHeight || initial.dpr!==devicePixelRatio)
+            return reject(Error(interruption??'document hidden or viewport changed'));
           start??=stamp;
           const age=stamp-start;
           const cycle=Math.floor(age/9000),elapsed=Math.round(age-cycle*9000);
@@ -84,8 +94,8 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
       const sorted=intervals.slice().sort((a,b)=>a-b);
       return {sampleMs:intervals.reduce((sum,ms)=>sum+ms,0),p95:sorted[Math.ceil(sorted.length*.95)-1],
         frames:intervals.length,latencies,quality:arena.coat?.quality.level??0,
-        width:innerWidth,height:innerHeight,dpr:devicePixelRatio,phase,ua:navigator.userAgent};
-    }finally{document.removeEventListener('visibilitychange',invalidate);}
+        budget,activeExcerpts:round+1,width:innerWidth,height:innerHeight,dpr:devicePixelRatio,phase,ua:navigator.userAgent};
+    }finally{document.removeEventListener('visibilitychange',invalidate);canvas.removeEventListener('webglcontextlost',lost);}
   };
   window.captureAngle=(i,role=0)=>{
     if(!arena)return; locked=true;
@@ -256,8 +266,8 @@ try{
       const page=await b.newPage({viewport:{width,height},locale:'ja-JP'});
       await start(page,variant);
       const minMs=Number(process.env.COAT_SAMPLE_MS??30000);
-      const s=await page.evaluate(ms=>runCoatBenchmark(ms),minMs);
-      assert.ok(s.sampleMs>=minMs && s.latencies.length>0);
+      const s=await page.evaluate(([ms,budget])=>runCoatBenchmark(ms,budget),[minMs,Number(process.env.COAT_BUDGET??768)]);
+      assert.ok(s.sampleMs>=minMs && s.latencies.length>0 && s.phase===variant);
       rows.push({...s,width,height,trial,variant,revision,note:'Linux renderer, deterministic active excerpts; not physical touch/display latency'});
       await writeFile(dest+'/perf.json',JSON.stringify(rows,null,2));
       await page.close();

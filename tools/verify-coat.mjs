@@ -1,10 +1,19 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 const sha=process.env.COAT_REVISION??spawnSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).stdout.trim();
 if(!/^[a-f0-9]{40}$/.test(sha))throw Error('Evidence requires the tested commit SHA');
 const dest=process.env.COAT_EVIDENCE??'test-results/verify-coat';
 mkdirSync(dest,{recursive:true});
 const rows=[];
+const generated=['coat-fields.bin','coat-layout.json'].map(n=>'public/assets/marmot/'+n);
+const original=generated.map(path=>readFileSync(path));
+const generate=spawnSync(process.execPath,['tools/prepare-coat.mjs'],{stdio:'inherit'});
+const identical=generate.status===0 && generated.every((path,i)=>original[i].equals(readFileSync(path)));
+if(!identical){
+  generated.forEach((path,i)=>writeFileSync(path,original[i]));
+  throw Error('Committed coat fields do not match the current reproducible generator');
+}
+rows.push({label:'reproduce coat maps',exit:0,error:null});
 for(const [label,args] of [
   ['test',['npm','test']],['build',['npm','run','build']],['match',['npm','run','test:browser']],
   ['coverage',['node','tests/browser/coat-review.mjs','verify']],['restore',['node','tests/browser/coat-review.mjs','restore']],
