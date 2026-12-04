@@ -123,13 +123,21 @@ export class DuelPose {
           eats = winner === role || winner === null,
           dir = role === 0 ? -1 : 1;
         const f = ease((elapsed - 1050) / 800);
-        sample(
-          rig,
-          clips[f < 1 ? 'walk' : 'idle'],
-          0,
-          f < 1 ? ((elapsed - 1050) * 0.06) % 60 : ((elapsed - 1850) * 0.06) % 240,
-          1,
-        );
+        if(f<1)sample(rig,clips.walk,0,((elapsed-1050)*.06)%60,1);
+        else {
+          const idleAge=elapsed-1850;
+          if(idleAge<135){
+            // Blend the last walking pose into the stationary eating stance.
+            // Position is still governed by the original eased route below.
+            sample(rig,clips.walk,0,48,1);
+            const old=rig.bones.map(b=>b.quaternion.clone());
+            const pelvis=rig.bones[0].position.clone();
+            sample(rig,clips.idle,0,(idleAge*.06)%240,1);
+            const t=ease(idleAge/135);
+            rig.bones[0].position.lerp(pelvis,1-t);
+            for(let i=0;i<old.length;i++)rig.bones[i].quaternion.slerp(old[i],1-t);
+          }else sample(rig,clips.idle,0,(idleAge*.06)%240,1);
+        }
         rig.actor.rotation.set(0, 0, yaw);
         rig.actor.position.set(
           x + (dir * (eats ? 236 : 370) - x) * f,

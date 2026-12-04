@@ -446,3 +446,23 @@ test('finish bite preserves the planted palm without burying its forearm or spli
   assert.ok(rootMin>=-1e-4,JSON.stringify(rows));
   assert.ok(maxPadDelta<=.02,JSON.stringify(rows));
 });
+
+test('finishing walk blends into feeding without a one-frame elbow jump',()=>{
+  const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);
+  const m=new Match();m.advanceTo(60000);if(!m.result){m.overtime();m.advanceTo(8000);}
+  const rows=[];
+  for(const round of [0,1]){
+    coat.reset();
+    let previous=[],jump=0;
+    for(let t=1820;t<=2000;t+=7){
+      pose.apply('finish',t,m,round);coat.apply('finish',t,m);
+      const next=pose.rigs.flatMap(r=>['FL','FR'].map(n=>r.limbs[n].lower.getWorldPosition(r.actor.position.clone())));
+      if(previous.length)next.forEach((p,i)=>{jump=Math.max(jump,p.distanceTo(previous[i]));});
+      previous=next;
+    }
+    rows.push({round,jump});
+  }
+  console.log('Finish transition elbow shift (7 ms):',JSON.stringify(rows));
+  assert.ok(rows.every(r=>r.jump<3),JSON.stringify(rows));
+});
