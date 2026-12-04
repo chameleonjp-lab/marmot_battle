@@ -101,13 +101,22 @@ export class Arena {
       shadow.position.set(pos.x + shift, pos.y, 0.4);
     }
     const aspect = this.w / this.h;
-    const width = (mode === 'home' || mode === 'help' ? 665 : 705) + (1 - stand) * 260;
-    const height = Math.max(330, width / aspect);
+    const lobby = mode === 'home' || mode === 'help';
+    const opening = mode === 'intro';
+    const ending = mode === 'finish' || mode === 'result';
+    const width = (lobby ? 665 : 705) + (1 - stand) * (opening || ending ? 370 : 260);
+    const baseHeight = width / aspect;
+    // These scenes use the wider field: leave room for the standing head in
+    // a short viewport and the rear foot/tail while the actors walk in.
+    // Keep the battle/paused camera and its contact visibility unchanged.
+    const height = Math.max(lobby ? 430 : opening ? 452 : ending ? 350 + 120 * stand : 330, baseHeight);
+    const presentationLift = lobby ? 51 : opening ? 49 * stand : ending ? 60 * stand : 0;
+    const shortView = Math.min(1, Math.max(0, (575 - baseHeight) / 100));
     this.camera.left = (-height * aspect) / 2;
     this.camera.right = -this.camera.left;
     this.camera.top = height / 2;
     this.camera.bottom = -height / 2;
-    focus.set(shift * 0.78, 0, 125 - 16 * (1 - stand));
+    focus.set(shift * 0.78, 0, 125 - 16 * (1 - stand) + presentationLift * shortView);
     this.camera.position.copy(focus).add(point.set(-290, -1100, 285));
     this.camera.lookAt(focus);
     this.camera.updateProjectionMatrix();

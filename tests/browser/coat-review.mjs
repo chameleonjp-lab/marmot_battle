@@ -121,6 +121,33 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
       canvas.removeEventListener('webglcontextlost',lost);
     }
   };
+  window.sceneFraming=(mode,round,t,winner=null)=>{
+    locked=true;
+    arena.reset();
+    const m=new Match();
+    if(mode==='finish'||mode==='result'){
+      m.position=winner===null?0:winner===0?5:-5;
+      m.finish('time');
+    }
+    draw.call(arena,mode,t,m,round);
+    const canvas=arena.renderer.domElement;
+    const v=new Vector3(), rows=[];
+    arena.rigs.forEach((r,i)=>{
+      const coat=arena.coat.actors[i];coat.syncSkin();
+      const min=[Infinity,Infinity],max=[-Infinity,-Infinity];
+      r.actor.traverse(o=>{
+        if(!o.isSkinnedMesh)return;
+        const skin=coat.sampler(o),p=skin.position;
+        for(let j=0;j<p.count;j++){
+          skin.point(j,v,p.getX(j),p.getY(j),p.getZ(j)).project(arena.camera);
+          min[0]=Math.min(min[0],(v.x+1)*canvas.width/2);max[0]=Math.max(max[0],(v.x+1)*canvas.width/2);
+          min[1]=Math.min(min[1],(1-v.y)*canvas.height/2);max[1]=Math.max(max[1],(1-v.y)*canvas.height/2);
+        }
+      });
+      rows.push({min,max});
+    });
+    return {rows,canvas:[canvas.width,canvas.height],view:[arena.camera.top,arena.camera.bottom,arena.camera.left,arena.camera.right]};
+  };
   window.captureAngle=(i,role=0)=>{
     if(!arena)return; locked=true;
     const p=arena.pose; arena.reset();
@@ -308,10 +335,13 @@ try{
     await page.waitForTimeout(1000); await page.keyboard.down('l'); await page.waitForTimeout(350); await page.keyboard.up('l');
     await page.waitForSelector('#game[data-mode=result]',{timeout:55000});
     await page.screenshot({path:dest+'/normal-result.png'});
-    const stats=await page.evaluate(()=>coatStats());
     await page.getByRole('button',{name:'もう一戦'}).tap();
     await page.waitForSelector('#game[data-mode=intro]');
-    await writeFile(dest+'/normal-timing.json',JSON.stringify(stats,null,2));
+    await page.waitForFunction(()=>coatStats().trace.at(-1)?.mode==='intro');
+    await page.waitForTimeout(400);
+    await page.screenshot({path:dest+'/normal-rematch.png'});
+    const stats=await page.evaluate(()=>coatStats());
+    await writeFile(dest+'/normal-timing.json',JSON.stringify({revision,...stats},null,2));
     await context.close();
   }else if(mode==='frames'||mode==='angles'){
     for(const variant of ['base','fur','full']){
@@ -438,6 +468,55 @@ try{
     assert.equal((await page.evaluate(()=>coatStats())).active,true);
     await page.screenshot({path:dest+'/context-restored-landscape.png'});
     await page.close();
+  }else if(mode==='result-framing'){
+    const frames=[];
+    for(const [width,height] of [[402,700],[700,402],[852,393]]){
+      const page=await b.newPage({viewport:{width,height},locale:'ja-JP',hasTouch:true});
+      await start(page,'full');
+      const time=new Date('2026-12-04T14:00:00Z');await page.clock.install({time});await page.clock.pauseAt(new Date(time.valueOf()+2000));
+      await page.locator('#start').dispatchEvent('click');
+      await page.getByRole('button',{name:'導入を飛ばす'}).dispatchEvent('click');
+      await page.clock.fastForward(31000);
+      assert.equal(await page.locator('#game').getAttribute('data-mode'),'finish');
+      for(const mode of ['finish','result']){
+        if(mode==='result'){
+          await page.clock.fastForward(2400);
+          assert.equal(await page.locator('#game').getAttribute('data-mode'),'result');
+        }
+        for(const winner of [0,1,null])for(const t of (mode==='finish'?[250,1000,1700,2100]:[2160,2480,3130])){
+          const r=await page.evaluate(([mode,t,winner])=>sceneFraming(mode,0,t,winner),[mode,t,winner]);
+          frames.push({width,height,mode,t,winner,...r});
+          if(winner===1&&t===(mode==='finish'?1700:2480))await page.screenshot({path:dest+'/'+mode+'-'+width+'.png'});
+        }
+      }
+      await page.close();
+    }
+    await writeFile(dest+'/result-framing.json',JSON.stringify({revision,frames},null,2));
+    for(const f of frames)for(const r of f.rows)
+      assert.ok(r.min[1]>=2&&r.min[0]>=2&&r.max[1]<=f.canvas[1]-2&&r.max[0]<=f.canvas[0]-2,
+        'actor is cropped: '+JSON.stringify(f));
+  }else if(mode==='opening-framing'){
+    const frames=[];
+    for(const [width,height] of [[402,700],[700,402],[852,393]]){
+      const page=await b.newPage({viewport:{width,height},locale:'ja-JP',hasTouch:true});
+      await start(page,'full');
+      for(const [mode,rounds,times] of [['home',[0],[100,451,1100,1830,2370]],['intro',[0,1,2,3],[100,900,1900,2450,2960]]]){
+        if(mode==='intro'){
+          await page.locator('#start').dispatchEvent('click');
+          await page.waitForSelector('#game[data-mode=intro]');
+        }
+        for(const round of rounds)for(const t of times){
+          const r=await page.evaluate(([mode,round,t])=>sceneFraming(mode,round,t),[mode,round,t]);
+          frames.push({width,height,mode,round,t,...r});
+          if(round===0&&t===100)await page.screenshot({path:dest+'/'+mode+'-'+width+'.png'});
+        }
+      }
+      await page.close();
+    }
+    await writeFile(dest+'/opening-framing.json',JSON.stringify({revision,frames},null,2));
+    for(const f of frames)for(const r of f.rows)
+      assert.ok(r.min[1]>=2&&r.min[0]>=2&&r.max[1]<=f.canvas[1]-2&&r.max[0]<=f.canvas[0]-2,
+        'actor is cropped: '+JSON.stringify(f));
   }else if(mode==='quality-rematch'){
     const rows=[];
     for(const [width,height] of [[402,700],[700,402]]){
