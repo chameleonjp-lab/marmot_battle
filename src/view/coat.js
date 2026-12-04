@@ -7,6 +7,8 @@ import {padWorld, pin} from './pose.js';
 const MODEL='def350995c970fe596bd7bb1a4bfaf16ecfbb41e796e5a62be300c59e93a1a91';
 const clamp=(n,lo=0,hi=1)=>Math.min(hi,Math.max(lo,n));
 const V=()=>new T.Vector3();
+const compressedFurLength=(length,compression)=>length*(1-.6*compression);
+const furNormalThickness=(length,compression)=>length*(.73-.36*compression);
 // Coalesce small clean gaps to trade at most 64 extra bytes per gap
 // for one fewer WebGL bufferSubData call. The CPU array is authoritative.
 const COAT_UPLOAD_GAP=16;
@@ -237,7 +239,13 @@ export class ActorCoat {
     this.vertex(vs[2],c,deformed?this.state.getX(vs[2]):0);
     n.crossVectors(edge.subVectors(b,a),x.subVectors(c,a)).normalize();
     center.copy(a).multiplyScalar(cn.bary[0]).addScaledVector(b,cn.bary[1]).addScaledVector(c,cn.bary[2]);
-    if(deformed)center.addScaledVector(n,vs.reduce((s,i,k)=>s+this.length(i)*(1-.6*this.state.getY(i))*cn.bary[k],0));
+    if(deformed){
+      // Interpolate first, then use the same normal thickness as the visible
+      // strand. Full strand length includes its lean along the surface.
+      const length=vs.reduce((s,i,k)=>s+this.length(i)*cn.bary[k],0);
+      const compression=vs.reduce((s,i,k)=>s+this.state.getY(i)*cn.bary[k],0);
+      center.addScaledVector(n,furNormalThickness(compressedFurLength(length,compression),compression));
+    }
     return {p:center.clone(),normal:n.clone()};
   }
   updateLoad(goal,dt){
@@ -455,8 +463,8 @@ export class ActorCoat {
       if(f.lengthSq()<.00001)f.copy(edge);
       f.normalize();
       const pressure=(state.getY(ia)+state.getY(ib)+state.getY(ic))/3;
-      const len=length*(1-.6*pressure);
-      tip.copy(center).addScaledVector(n,len*(.73-.36*pressure)).addScaledVector(f,len*(.64+.34*pressure));
+      const len=compressedFurLength(length,pressure);
+      tip.copy(center).addScaledVector(n,furNormalThickness(len,pressure)).addScaledVector(f,len*(.64+.34*pressure));
       edge.crossVectors(n,f).normalize().multiplyScalar(.18+len*.16);
       // Test the lower edge of the tapered strip, not just its centerline.
       // Keep both roots attached to the posed skin. If both are above the

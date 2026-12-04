@@ -170,6 +170,27 @@ test('each visible strand follows groom and slide at its barycentric root, indep
   first.forEach((value,k)=>assert.ok(Math.abs(value-next[k])<.0001,'changing the first corner rotated the strand'));
 });
 
+test('contact height matches the normal thickness of the real rendered strand',()=>{
+  const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene),a=coat.actors[0];
+  pose.apply('intro',450,new Match(),0);
+  const scratch=a.rig.actor.position.clone();
+  a.syncSkin();
+  const j=a.cardVertices.findIndex(c=>c.det>1e-4&&c.ids.every(i=>a.vertex(i,scratch).z>30));
+  assert.ok(j>=0);
+  const ids=a.cardVertices[j].ids, cn={vertices:ids,bary:[1/3,1/3,1/3]};
+  for(const values of [[0,0,0],[.52,.81,.66],[1,1,1]]){
+    ids.forEach((id,i)=>a.state.setXYZW(id,i*.06,values[i],0,0));
+    a.drawCards(j+1);
+    const v=k=>scratch.clone().fromBufferAttribute(a.cardP,j*4+k);
+    const root=v(0).add(v(1)).multiplyScalar(.5);
+    const tip=v(2).add(v(3)).multiplyScalar(.5);
+    const {p,normal}=a.surface(cn,true);
+    const gap=p.clone().sub(root).dot(normal)-tip.sub(root).dot(normal);
+    assert.ok(Math.abs(gap)<.0001,'virtual contact exceeds rendered strand by '+gap+' model units');
+  }
+});
+
 test('protected surface mask is dry and no strand bridges an excluded vertex',()=>{
   const protectedVertices=new Set(layout.protected.map(([i])=>i));
   for(const face of [342,9403,9534,9547])
