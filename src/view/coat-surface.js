@@ -47,20 +47,56 @@ export function makeCorridor(mesh, bytes, seed) {
 }
 
 export function projectContact(graph, posed, target, previousFace=graph.seed.face, anchor=null) {
-  let score=Infinity, result=null;
-  const candidates=[previousFace,...(graph.neighbors.get(previousFace)??[])];
-  for(const face of candidates){
-    const vertices=graph.faces.get(face);
-    if(!vertices)continue;
+  // Follow the connected strip across several triangles when one slow frame
+  // spans more than a single edge. Never choose a geometrically close face
+  // merely because it is near the goal: only permit an adjacency path.
+  let face=graph.faces.has(previousFace)?previousFace:graph.seed.face;
+  const cache=new Map();
+  const evaluate=id=>{
+    if(cache.has(id))return cache.get(id);
+    const vertices=graph.faces.get(id);
+    if(!vertices)return null;
     triangle.set(...vertices.map(posed));
     triangle.closestPointToPoint(target,point);
-    if(anchor&&point.distanceToSquared(anchor)>(.027*LENGTH)**2)continue;
-    const d=point.distanceToSquared(target)+(face===previousFace?0:1e-6);
-    if(d>=score || !triangle.getBarycoord(point,bary))continue;
-    score=d;
-    result={name:graph.seed.name,face,vertices,bary:bary.toArray()};
+    const candidate=triangle.getBarycoord(point,bary)?{
+      name:graph.seed.name,face:id,vertices,bary:bary.toArray(),
+      dist:point.distanceToSquared(target),allowed:!anchor||point.distanceToSquared(anchor)<=(.027*LENGTH)**2,
+    }:null;
+    cache.set(id,candidate);
+    return candidate;
+  };
+  let result=evaluate(face);
+  let best=result?.allowed?result:null;
+  const visited=new Set([face]);
+  for(let hops=0;hops<6;hops++){
+    // A two-edge lookahead crosses a tie at a shared corner without hopping
+    // to a disconnected crease. Keep the path stable if the goal did not move.
+    const neighbors=graph.neighbors.get(face)??[];
+    let next=null;
+    for(const id of neighbors){
+      if(visited.has(id))continue;
+      const q=evaluate(id);
+      if(!q)continue;
+      if(q.allowed&&(!best||q.dist+1e-6<best.dist))best=q;
+      if(result&&q.dist+1e-6>=result.dist){
+        if(q.dist>result.dist+1e-6)continue;
+        for(const vertexNeighbor of graph.neighbors.get(id)??[]){
+          if(visited.has(vertexNeighbor))continue;
+          const beyond=evaluate(vertexNeighbor);
+          if(beyond?.allowed&&(!best||beyond.dist+1e-6<best.dist))best=beyond;
+          if(!beyond||beyond.dist+1e-6>=result.dist)continue;
+          if(!next||beyond.dist<next.score)next={q,score:beyond.dist};
+        }
+      }else if(!next||q.dist<next.score)next={q,score:q.dist};
+    }
+    if(!next)break;
+    result=next.q;face=result.face;visited.add(face);
+    // The closest point is interior, so no shared edge still needs walking.
+    if(result.allowed&&result.dist<=1e-9)break;
   }
-  return result??graph.seed;
+  if(!best)return graph.seed;
+  const {dist,allowed,...contact}=best;
+  return contact;
 }
 
 // Spread pressure over surface edges; do not use Euclidean distance to jump across folds.

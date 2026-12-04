@@ -188,6 +188,7 @@ export class ActorCoat {
     if(depth)out.addScaledVector(local.fromBufferAttribute(mesh.geometry.attributes.normal,i),-depth);
     return this.sampler().point(i,out,out.x,out.y,out.z);
   }
+  rootZ(i){return this.sampler().z(i);}
   skinNormalZ(i){
     local.fromBufferAttribute(this.mesh.geometry.attributes.normal,i);
     return this.sampler().point(i,local,local.x,local.y,local.z,true).normalize().z;
@@ -233,7 +234,8 @@ export class ActorCoat {
     this.lastFloor=t;
     const attack=2**(-dt/35),release=2**(-dt/110);
     this.floor.forEach((i,k)=>{
-      const root=this.vertex(i,a),d=root.z,len=Math.max(.02,this.length(i));
+      // Vertical clearance needs only the exact Z component of the skinned root.
+      const d=this.rootZ(i),len=Math.max(.02,this.length(i));
       const down=d<len ? Math.max(0,-this.skinNormalZ(i)) : 0;
       const p=down>.1 ? clamp(1-Math.max(0,d)/(len*down)) : 0;
       this.floorState[k]=p+(this.floorState[k]-p)*(p>this.floorState[k]?attack:release);

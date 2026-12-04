@@ -266,16 +266,16 @@ test('ground response does not bend a strand merely because its root is near the
   // downward normal restored; an upward point must not get the same response.
   const len=actor.length(actor.floor[0]);
   assert.ok(len>0);
-  const choose=actor.floor[0],sample=actor.vertex.bind(actor);
+  const choose=actor.floor[0],sample=actor.rootZ.bind(actor);
   actor.floor=[choose];
-  actor.vertex=(i,out)=>sample(i,out).setZ(0);
+  actor.rootZ=()=>0;
   actor.skinNormalZ=()=>1;
   actor.update(0,[]);actor.update(300,[]);
   assert.equal(actor.state.getY(choose),0);
   actor.skinNormalZ=()=>-1;
   actor.update(600,[]);
   assert.ok(actor.state.getY(choose)>.9);
-  actor.vertex=sample;actor.skinNormalZ=src;
+  actor.rootZ=sample;actor.skinNormalZ=src;
 });
 
 test('batched coat sampling matches native Three skinning after two independent poses and translations',async()=>{
@@ -330,4 +330,28 @@ test('only the actually loaded forearm shows strain; holding, regrip, pause and 
   assert.deepEqual(coat.actors.map(a=>a.load.value.toArray()),loaded);
   coat.reset();
   assert.deepEqual(coat.actors.map(a=>a.load.value.toArray()),[[0,0],[0,0]]);
+});
+
+test('low-rate contact can traverse connected strips without snapping to an unrelated crossing',async()=>{
+  const {projectContact}=await import('../src/view/coat-surface.js');
+  const {Vector3}=await import('three');
+  const rest=Array.from({length:5},(_,x)=>[new Vector3(x,0,0),new Vector3(x,1,0)]).flat();
+  const faces=new Map(),neighbors=new Map();
+  for(let i=0;i<8;i+=2){
+    faces.set(i,[i,i+1,i+2]);faces.set(i+1,[i+1,i+3,i+2]);
+    neighbors.set(i,[i-1,i+1].filter(x=>x>=0));
+    neighbors.set(i+1,[i,i+2].filter(x=>x<8));
+  }
+  // Unrelated surface directly aligned with the goal must not capture the hand.
+  rest.push(new Vector3(3,0,.05),new Vector3(3,1,.05),new Vector3(4,0,.05));
+  faces.set(90,[10,11,12]);neighbors.set(90,[]);
+  const graph={seed:{name:'FL',face:0,vertices:faces.get(0),bary:[1,0,0]},faces,neighbors};
+  const pose=i=>rest[i];
+  for(const [x,y,end] of [[2.25,.42,4],[3.16,.42,6],[2.85,.81,5]]){
+    const t=new Vector3(x,y,.05),p=projectContact(graph,pose,t,0,rest[0]);
+    assert.equal(p.face,end);
+    const recovered=p.vertices.reduce((v,i,k)=>v.addScaledVector(rest[i],p.bary[k]),new Vector3());
+    assert.ok(recovered.distanceTo(new Vector3(x,y,0))<1e-6);
+    assert.equal(projectContact(graph,pose,t,end,rest[0]).face,end);
+  }
 });

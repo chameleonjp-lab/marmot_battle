@@ -1,4 +1,4 @@
-# 毛並み・接触の完成判定（第2版・管理正本）
+# 毛並み・接触の完成判定（第3版・管理正本）
 
 このファイルが唯一の判断基準。Driveは版付き証拠とこの表の控え専用。着手版と旧提出版 d48da3a は履歴であり、現行版の証拠に転用しない。対象ブランチ feature/full-body-coat-contact、PR #4。ハーネスの固定入力・固定カメラ・描画とゲーム状態の分離を適用する。既存GLB・骨・クリップ・勝敗は変更対象外。
 
@@ -19,7 +19,14 @@
 - 必須検査はSettings → Rules → Rulesets（またはBranchesの保護）で対象 main、`verify-coat` の成功を要求する。既存の保護を消さず、アプリ・管理者の例外も本人が判断する。設定・権限は変更しない。
 
 ### 自動ゲートの運用
-`node tools/coat-ready.mjs live-pr.json signed-acceptance-receipt.json verified-actions.json` は同一SHA・全行の合格・目視・18件の端末証跡・CIを突合する。入力ファイルへの記載は証拠自体ではない。担当者がURL、目視記録、端末と計測区間、Actionsの実行結果を現物照合し、それでもPRの状態変更は自動実行しない。必要検査の設定がない状態では、人による無条件のマージを機械的には禁止できない。
+`node tools/coat-ready.mjs live-pr.json acceptance-receipt.json verified-actions.json` は同一SHA・全行の合格・目視・18件の端末証跡・CIを突合する。入力ファイルへの記載は証拠自体ではない。担当者がURL、目視記録、端末と計測区間、Actionsの実行結果を現物照合し、それでもPRの状態変更は自動実行しない。必要検査の設定がない状態では、人による無条件のマージを機械的には禁止できない。
+
+- **受領票 v2**：最上位は `version: 2`、`sha`、`gates`。各行は `state`、`sha`、`evidence: [{sha, url}, …]` と、通常画角の `visual: {sha, url, state, observation}`。診断画角を通常画角の目視の代わりにしない。
+- **G5**：`metrics` に個々の測定表への `sha, url`、`heldGapPercentL`、`plantedSlipPercentL`、`indentationPercentL`、`offTargetPressure`、`releasePressurePercent`、`releaseTiltPercent`、`tailEndDeltaPercentL`。距離系は L に対する百分率、解放後は1.5秒時点のピーク比の百分率。非対象圧は絶対値でゼロ。数値欄が空なら最新の証拠があっても止める。
+- **G6**：`device` に `model, browser, iosVersion, browserVersion`。各 `samples` 行は `sha, url, orientation, variant, trial, intervalId, validSeconds, p95Ms, viewport: {width,height,dpr}, inputs, camera, cardBudget, interrupted, recording`。各向きで `base/fur/full` と試行1〜3を一意にそろえ、30秒未満・区間再使用・寸法/入力/カメラ/品質の不一致は止める。向きは `portrait/landscape`。768束の同じ負荷条件を指定し、現行版は毛を描画しない。各対照試行のフル版が現行比＋10%以内か確認する。
+- **G6 肩の実表示**：`device.shoulder.portrait` と `device.shoulder.landscape` に `sha, url, method: "physical-display", baseFrames, fullFrames`。画面の実表示を撮っていない推定値は入力しない。判定は現行より＋1フレーム以内。
+- `verify-coat` の検査記録は `sha, check, conclusion, url`。URLはこのリポジトリの該当Actions実行またはジョブ。このチェックは書式、値、版の整合を検査するだけで、リンク先の真正性や実機操作を保証しない。責任者が現物を開き、モック、同じ録画の流用、サンプル外の映像を除外してから手動で判断する。承認時の検査入力例はテストの架空データであり、本番の証拠ではない。
+
 
 ### ハーネスからの適用
 [表示の基本](https://github.com/chameleonjp-lab/chameleonjp-browser-game-harness/blob/main/domains/visual/foundation.md) V04・V05、[動作・接触](https://github.com/chameleonjp-lab/chameleonjp-browser-game-harness/blob/main/domains/visual/motion-environment.md) H08、[性能](https://github.com/chameleonjp-lab/chameleonjp-browser-game-harness/blob/main/domains/performance.md) H19を使用。いずれも参照であり、このゲームの合格証拠ではない。確認したファイルのblob順に `32ac2fbd263a614a1c333748de49b0e846653d19`、`eb0bb43daa7bf144d2f95ee61714991d8fd5554f`。

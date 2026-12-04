@@ -1,17 +1,66 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {blockers} from '../tools/coat-ready.mjs';
-test('readiness rejects stale commit, unrun Actions, partial evidence and simulated devices',()=>{
-  const sha='c'.repeat(40), pr={head_sha:sha,state:'open',merged:false};
-  const rows=Object.fromEntries([1,2,3,4,5,6].map(n=>['G'+n,{state:'pass',sha,evidence:['verified-record'],visual:{sha}}]));
-  rows.G6.device={model:'iPhone 17 Pro',browser:'Safari',samples:18};
-  const run={sha,check:'verify-coat',conclusion:'success',url:'ci-record'};
-  assert.deepEqual(blockers(pr,{sha,gates:rows},run),[]);
-  for(const [patch,pattern] of [
-    [{G1:{...rows.G1,state:'unverified'}},/G1/],
-    [{G5:{...rows.G5,visual:{sha:'old'}}},/G5/],
-    [{G6:{...rows.G6,device:{model:'Linux',browser:'Chromium',samples:18}}},/18 physical/],
-  ])assert.match(blockers(pr,{sha,gates:{...rows,...patch}},run).join(' '),pattern);
-  assert.match(blockers(pr,{sha,gates:rows},{...run,sha:'a'.repeat(40)}).join(' '),/no successful/);
-  assert.match(blockers(pr,{sha,gates:rows},{...run,conclusion:'skipped'}).join(' '),/no successful/);
+
+const sha='c'.repeat(40),
+  repo='https://github.com/chameleonjp-lab/marmot_battle',
+  pr={number:4,url:repo+'/pull/4',head_sha:sha,state:'open',merged:false,draft:true},
+  run={sha,check:'verify-coat',conclusion:'success',url:repo+'/actions/runs/123'};
+function fixture(){
+  const evidence={sha,url:'https://fixture.invalid/record'};
+  const gates=Object.fromEntries([1,2,3,4,5,6].map(n=>['G'+n,{
+    state:'pass',sha,evidence:[evidence],visual:{...evidence,state:'pass',observation:'fixture only'},
+  }]));
+  gates.G5.metrics={...evidence,heldGapPercentL:.8,plantedSlipPercentL:.5,indentationPercentL:.35,
+    offTargetPressure:0,releasePressurePercent:.99,releaseTiltPercent:.99,tailEndDeltaPercentL:.2};
+  gates.G6.device={model:'iPhone 17 Pro',browser:'Safari',iosVersion:'fixture',browserVersion:'fixture',
+    samples:['portrait','landscape'].flatMap(orientation=>['base','fur','full'].flatMap(variant=>[1,2,3].map(trial=>({
+      ...evidence,orientation,variant,trial,validSeconds:30,p95Ms:variant==='base'?20:22,
+      viewport:{width:orientation==='portrait'?402:700,height:orientation==='portrait'?700:402,dpr:3},
+      inputs:'fixture-input',camera:'fixture-camera',cardBudget:768,interrupted:false,recording:false,
+      intervalId:[orientation,variant,trial].join('-'),
+    })))),
+    shoulder:Object.fromEntries(['portrait','landscape'].map(o=>[o,{...evidence,method:'physical-display',baseFrames:2,fullFrames:3}]))};
+  return {version:2,sha,gates};
+}
+const rejected=(mutate,pattern)=>{
+  const x=fixture();mutate(x);assert.match(blockers(pr,x,run).join('\n'),pattern);
+};
+test('complete synthetic schema is structurally valid and never flips the PR',()=>{
+  const f=fixture();
+  assert.deepEqual(blockers(pr,f,run),[]);
+  assert.match(blockers({...pr,draft:false},f,run).join(' '),/Draft/);
+  assert.match(blockers({...pr,number:5},f,run).join(' '),/Draft/);
+  for(const patch of [{sha:'a'.repeat(40)},{conclusion:'skipped'},{url:'https://github.com/another/work/actions/runs/123'}])
+    assert.match(blockers(pr,f,{...run,...patch}).join(' '),/no successful/);
+});
+test('readiness rejects stale, absent, non-links, failed and unreviewed evidence in every gate',()=>{
+  for(const gate of ['G1','G2','G3','G4','G5','G6']){
+    const p=new RegExp(gate);
+    rejected(x=>x.gates[gate].state='unverified',p);
+    rejected(x=>x.gates[gate].evidence='not a list',p);
+    rejected(x=>x.gates[gate].evidence=[{sha:'a'.repeat(40),url:'https://fixture.invalid/stale'}],p);
+    rejected(x=>x.gates[gate].visual.state='fail',p);
+    rejected(x=>delete x.gates[gate].visual.observation,p);
+  }
+});
+test('G5 validates finite measurements, strict release cutoffs and unchanged thresholds',()=>{
+  const rejects={heldGapPercentL:.8001,plantedSlipPercentL:.5001,indentationPercentL:.3501,
+    offTargetPressure:1e-6,releasePressurePercent:1,releaseTiltPercent:1,tailEndDeltaPercentL:.2001};
+  for(const [key,value] of Object.entries(rejects))rejected(x=>x.gates.G5.metrics[key]=value,/G5 measured/);
+  for(const value of [undefined,-1,NaN,Infinity,'0'])rejected(x=>x.gates.G5.metrics.heldGapPercentL=value,/G5 measured/);
+});
+test('G6 rejects simulated, duplicate, short, interrupted, recorded, changed, slow and stale measurements',()=>{
+  const fail=(fn,p)=>rejected(x=>fn(x.gates.G6.device),p??/G6/);
+  fail(d=>d.model='Linux',/physical Safari/);
+  fail(d=>d.samples=18,/18 separately/);
+  fail(d=>d.samples[1]={...d.samples[0]},/duplicate/);
+  fail(d=>d.samples[1].intervalId=d.samples[0].intervalId,/invalid measurement/);
+  for(const [key,value] of [['validSeconds',29.99],['interrupted',true],['recording',true],['cardBudget',256],
+    ['p95Ms',0],['sha','a'.repeat(40)]])fail(d=>d.samples[0][key]=value,/invalid measurement/);
+  for(const key of ['inputs','camera','viewport'])
+    fail(d=>d.samples[1][key]=key==='viewport'?{width:403,height:700,dpr:3}:'changed',/changed comparison/);
+  fail(d=>d.samples.find(x=>x.variant==='full').p95Ms=22.01,/p95 above/);
+  fail(d=>d.shoulder.landscape.method='request-animation-frame',/physical shoulder/);
+  fail(d=>d.shoulder.portrait.fullFrames=4,/physical shoulder/);
 });
