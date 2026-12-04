@@ -86,7 +86,7 @@ function aim(bone, child, to) {
   bone.quaternion.copy(parentQ.invert().multiply(worldQ));
 }
 // Preserve the bent elbow/knee plane and sole orientation while moving the contact point.
-export function pin(limb, goal) {
+export function pin(limb, goal, bend = 0) {
   const { upper, lower, tip, pad } = limb;
   upper.getWorldPosition(root);
   lower.getWorldPosition(elbow);
@@ -100,6 +100,8 @@ export function pin(limb, goal) {
   axis.normalize();
   pole.copy(elbow).sub(root);
   pole.addScaledVector(axis, -pole.dot(axis)).normalize();
+  // Optional presentation roll about the shoulder-to-contact axis.
+  if (bend) pole.applyAxisAngle(axis, bend);
   const x = (a * a - b * b + d * d) / (2 * d);
   joint
     .copy(root)

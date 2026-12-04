@@ -125,7 +125,7 @@ export class ActorCoat {
     mesh.geometry.setAttribute('coatState',this.state);
     const groom=new Float32Array(count*3), arms=new Float32Array(count*2);
     const sleeve=mesh.skeleton.bones.map(b=>/^(?:A_)?(scapula|upper|forearm|palm)([LR])$/.exec(b.name));
-    this.floor=[];this.tailSurface=new Map();this.soles=new Map(['FL','FR','HL','HR'].map(n=>[n,[]]));
+    this.floor=[];this.tailSurface=new Map();this.forearmSurface=new Map([['FL',new Map()],['FR',new Map()]]);this.soles=new Map(['FL','FR','HL','HR'].map(n=>[n,[]]));
     rig.actor.traverse(o=>{
       if(!o.isSkinnedMesh)return;
       const {position,normal,skinIndex,skinWeight}=o.geometry.attributes;
@@ -138,6 +138,12 @@ export class ActorCoat {
         if(/^tail[0-2]$/.test(name)){
           if(!this.tailSurface.has(o))this.tailSurface.set(o,[]);
           this.tailSurface.get(o).push(i);
+        }
+        const arm=/^(?:upper|forearm|palm)([LR])$|^(F[LR])digit/.exec(name);
+        if(arm){
+          const parts=this.forearmSurface.get(arm[2]??'F'+arm[1]);
+          if(!parts.has(o))parts.set(o,[]);
+          parts.get(o).push(i);
         }
         if(position.getZ(i)>22||normal.getZ(i)>-.25)continue;
         const match=/^(palm|foot)([LR])$|^([FH][LR])digit/.exec(name);
@@ -325,6 +331,51 @@ export class ActorCoat {
       }
     }
   }
+  clearForearms(){
+    // At the end of a bite follow the authored palm, but roll the
+    // elbow while the forearm (not the sole) would enter the floor.
+    // In combat the forearms are controlled only by the paw solver.
+    this.syncSkin();
+    for(const [name,parts] of this.forearmSurface){
+      const min=()=>{
+        let value=Infinity;
+        for(const [mesh,vertices] of parts){
+          const skin=this.sampler(mesh);
+          for(const i of vertices)value=Math.min(value,skin.z(i));
+        }
+        return value;
+      };
+      const base=min();
+      if(base>=-.025)continue;
+      const limb=this.rig.limbs[name], bones=[limb.upper,limb.lower,limb.tip];
+      const saved=bones.map(b=>b.quaternion.clone()), pad=padWorld(limb);
+      const at=angle=>{
+        for(let i=0;i<bones.length;i++)bones[i].quaternion.copy(saved[i]);
+        if(angle)pin(limb,pad,angle);
+        this.syncSkin();
+        const gap=min();
+        // Do not let a floor correction move a planted palm or put its toes below ground.
+        if(padWorld(limb).distanceTo(pad)>.02||this.soleZ(name)<-.025)return -Infinity;
+        return gap;
+      };
+      let best=0,bestZ=base;
+      for(const a of [.10,-.10,.20,-.20,.30,-.30,.42,-.42,.54,-.54,.66,-.66]){
+        const value=at(a);
+        if(value>bestZ){best=a;bestZ=value;}
+        if(value>=0)break;
+      }
+      if(bestZ>=0){
+        let low=0,high=best;
+        for(let n=0;n<5;n++){
+          const mid=(low+high)/2;
+          if(at(mid)>=0)high=mid;
+          else low=mid;
+        }
+        best=high;
+      }
+      at(best);
+    }
+  }
   tailMinimumZ(){
     let min=Infinity;
     for(const [mesh,vertices] of this.tailSurface){
@@ -416,8 +467,21 @@ export class ActorCoat {
       // Test the lower edge of the tapered strip, not just its centerline.
       // Keep both roots attached to the posed skin. If both are above the
       // plane, lay the entire tip onto it instead of burying one corner.
-      const rimZ=Math.abs(edge.z);
-      if(center.z>=0)tip.z=Math.max(tip.z,center.z>=rimZ?.19*rimZ:0);
+      if(center.z>=0){
+        // Contact can straddle the floor even with an attached root centre.
+        // Keep the centre on the posed skin and lay the cross-strip flat until
+        // both root corners reach the plane. Do not translate the card.
+        const rimZ=Math.abs(edge.z);
+        if(rimZ>center.z){
+          const oldWidth=edge.length();
+          edge.z*=center.z/rimZ;
+          const horizontal=Math.hypot(edge.x,edge.y);
+          const wider=Math.sqrt(Math.max(0,oldWidth*oldWidth-edge.z*edge.z));
+          if(horizontal>1e-6){edge.x*=wider/horizontal;edge.y*=wider/horizontal;}
+          else{edge.x=wider;edge.y=0;}
+        }
+        tip.z=Math.max(tip.z,.19*Math.abs(edge.z));
+      }
       local.crossVectors(edge,x.subVectors(tip,center)).normalize();
       for(let k=0;k<4;k++){
         x.copy(k<2?center:tip).addScaledVector(edge,(k%2?1:-1)*(k<2?1:.19));
@@ -441,7 +505,12 @@ export class DuelCoat {
     const dt=this.mode===family && mode!=='paused' ? clamp(time-this.last,0,250):0;
     if(this.mode!==family)this.actors.forEach(a=>{a.previousPelvis=null;});
     this.mode=family;this.last=time;this.t+=dt;
-    this.actors.forEach(a=>{a.floorPose(mode);a.setTail(this.t,dt);a.syncSkin();});
+    const biting=(mode==='finish'||mode==='result')&&elapsed>=1460;
+    this.actors.forEach(a=>{
+      a.floorPose(mode);
+      if(biting)a.clearForearms();
+      a.setTail(this.t,dt);a.syncSkin();
+    });
     const targets=[[],[]], effort=[[0,0],[0,0]], links=[];
     if(keyed)for(const [role,a] of this.actors.entries()){
       const other=this.actors[1-role];

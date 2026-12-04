@@ -212,6 +212,23 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
       return {first,afterReset,newValue,cpu,changed,merged:covering.length===1};
     }finally{gl.bufferSubData=sub;}
   };
+  window.captureFinishArm=(t,round)=>{
+    locked=true;
+    const m=new Match();m.advanceTo(60000);
+    if(!m.result){m.overtime();m.advanceTo(8000);}
+    arena.reset();arena.rigs.forEach(r=>r.actor.visible=true);
+    arena.coat.quality.sample=()=>{};arena.coat.quality.level=768;
+    draw.call(arena,'finish',t,m,round);
+    return arena.coat.actors.map(a=>{
+      let minCorner=Infinity,minForearm=Infinity;
+      for(let i=0;i<768*4;i++)minCorner=Math.min(minCorner,a.cardP.getZ(i));
+      if(a.forearmSurface)for(const parts of a.forearmSurface.values())for(const [mesh,vertices] of parts){
+        const skin=a.sampler(mesh);
+        for(const i of vertices)minForearm=Math.min(minForearm,skin.z(i));
+      }
+      return {minCorner,minForearm:Number.isFinite(minForearm)?minForearm:null};
+    });
+  };
   let clip;
   window.captureDuel=(kind,t,swap,light,continuous=false)=>{
     locked=true;
@@ -349,6 +366,20 @@ try{
       assert.ok(r.cpu>0 && r.merged && r.changed.every(({cpu,gpu})=>cpu>0&&cpu===gpu),
         'adjacent updates not merged or not applied: '+JSON.stringify(r));
     }
+  }else if(mode==='finish-arm'){
+    const rows=[];
+    for(const [width,height,round] of [[402,700,0],[700,402,1]]){
+      const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
+      await start(page,'full');await freezeBattle(page);
+      for(const t of [2107,2618]){
+        const data=await page.evaluate(([t,round])=>captureFinishArm(t,round),[t,round]);
+        rows.push({width,height,round,t,actors:data});
+        await page.locator('#field').screenshot({path:dest+'/arm-'+width+'-'+t+'.png'});
+      }
+      await page.close();
+    }
+    await writeFile(dest+'/finish-arm.json',JSON.stringify({revision,rows},null,2));
+    for(const row of rows)assert.ok(row.actors.every(a=>a.minCorner>=-1e-4&&a.minForearm!==null&&a.minForearm>=-.026),JSON.stringify(row));
   }else if(mode==='floor'){
     const rows=[];
     for(const [width,height] of [[402,700],[700,402]]){

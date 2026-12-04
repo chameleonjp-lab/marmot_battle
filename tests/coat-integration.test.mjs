@@ -408,3 +408,41 @@ test('a side vertex of the tail does not cross the arena plane during either mir
   }
   console.log('Tie finish: dense tail skin and supported strands',JSON.stringify(rows));
 });
+
+test('finish bite preserves the planted palm without burying its forearm or splitting a strand root',()=>{
+  const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);
+  const m=new Match();m.advanceTo(60000);if(!m.result){m.overtime();m.advanceTo(8000);}
+  let maxPadDelta=0,armMin=Infinity,rootMin=Infinity;
+  const frames=[1855,1981,2058,2107,2331,2485,2618,2800];
+  const rows=[];
+  for(const round of [0,1]){
+    coat.reset();
+    for(const actor of coat.actors){
+      const resolve=actor.clearForearms.bind(actor);
+      if(round===0)actor.clearForearms=()=>{
+        const pads=['FL','FR'].map(n=>padWorld(actor.rig.limbs[n]));
+        resolve();
+        for(const [i,n] of ['FL','FR'].entries())maxPadDelta=Math.max(maxPadDelta,pads[i].distanceTo(padWorld(actor.rig.limbs[n])));
+      };
+    }
+    for(const t of frames){
+      pose.apply('finish',t,m,round);
+      coat.apply('finish',t,m);
+      for(const a of coat.actors){
+        for(const parts of a.forearmSurface.values())for(const [mesh,vertices] of parts){
+          const s=a.sampler(mesh);
+          for(const i of vertices)armMin=Math.min(armMin,s.z(i));
+        }
+        for(let i=0;i<768;i++){
+          for(let k=0;k<4;k++)rootMin=Math.min(rootMin,a.cardP.getZ(i*4+k));
+        }
+      }
+    }
+    rows.push({round,armMin,rootMin,maxPadDelta});
+  }
+  console.log('Finish bite:',JSON.stringify(rows));
+  assert.ok(armMin>=-.026,JSON.stringify(rows));
+  assert.ok(rootMin>=-1e-4,JSON.stringify(rows));
+  assert.ok(maxPadDelta<=.02,JSON.stringify(rows));
+});
