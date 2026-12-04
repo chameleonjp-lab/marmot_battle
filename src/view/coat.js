@@ -125,15 +125,21 @@ export class ActorCoat {
     mesh.geometry.setAttribute('coatState',this.state);
     const groom=new Float32Array(count*3), arms=new Float32Array(count*2);
     const sleeve=mesh.skeleton.bones.map(b=>/^(?:A_)?(scapula|upper|forearm|palm)([LR])$/.exec(b.name));
-    this.floor=[];this.tailUnderside=[];this.soles=new Map(['FL','FR','HL','HR'].map(n=>[n,[]]));
+    this.floor=[];this.tailSurface=new Map();this.soles=new Map(['FL','FR','HL','HR'].map(n=>[n,[]]));
     rig.actor.traverse(o=>{
       if(!o.isSkinnedMesh)return;
       const {position,normal,skinIndex,skinWeight}=o.geometry.attributes;
       if(!skinIndex||!skinWeight)return;
       for(let i=0;i<position.count;i++){
-        if(position.getZ(i)>22||normal.getZ(i)>-.25)continue;
         let j=0;for(let k=1;k<4;k++)if(skinWeight.getComponent(i,k)>skinWeight.getComponent(i,j))j=k;
         const name=(o.skeleton.bones[skinIndex.getComponent(i,j)]?.name??'').replace(/^A_/, '');
+        // The posed lowest tail vertex can be on a side face, even if
+        // its rest normal does not point down. Keep the whole tail skin.
+        if(/^tail[0-2]$/.test(name)){
+          if(!this.tailSurface.has(o))this.tailSurface.set(o,[]);
+          this.tailSurface.get(o).push(i);
+        }
+        if(position.getZ(i)>22||normal.getZ(i)>-.25)continue;
         const match=/^(palm|foot)([LR])$|^([FH][LR])digit/.exec(name);
         if(!match)continue;
         const side=match[3]??((match[1]==='palm'?'F':'H')+match[2]);
@@ -154,7 +160,6 @@ export class ActorCoat {
       }
       groom.set([(data.bytes[k+4]-127.5)/127.5,(data.bytes[k+5]-127.5)/127.5,data.bytes[k+3]/255],i*3);
       if (data.bytes[k+1] && (region>=4 || region===3) && (normals.getZ(i)<-.35) && (region===5 || p.getZ(i)<24))this.floor.push(i);
-      if(region===5&&normals.getZ(i)<-.5&&i%5===0)this.tailUnderside.push(i);
     }
     mesh.geometry.setAttribute('coatGroom',new T.BufferAttribute(groom,3));
     mesh.geometry.setAttribute('coatArm',new T.BufferAttribute(arms,2));
@@ -320,6 +325,14 @@ export class ActorCoat {
       }
     }
   }
+  tailMinimumZ(){
+    let min=Infinity;
+    for(const [mesh,vertices] of this.tailSurface){
+      const sampler=this.sampler(mesh);
+      for(const i of vertices)min=Math.min(min,sampler.z(i));
+    }
+    return min;
+  }
   setTail(t,dt){
     const pelvis=this.rig.byName.pelvis, now=pelvis.getWorldPosition(V()), rotation=pelvis.getWorldQuaternion(new T.Quaternion());
     const vel=V(), turn=V();
@@ -332,10 +345,7 @@ export class ActorCoat {
     const original=this.tail.map((_,j)=>this.rig.byName['tail'+j].quaternion.clone());
     const minTailZ=()=>{
       this.syncSkin();
-      let min=Infinity;
-      const sampler=this.sampler();
-      for(const i of this.tailUnderside)min=Math.min(min,sampler.z(i));
-      return min;
+      return this.tailMinimumZ();
     };
     const floorLimit=Math.min(0,minTailZ());
     for(const [j,angles] of this.tail.entries()){
@@ -351,9 +361,20 @@ export class ActorCoat {
       if(end.getWorldPosition(b).z<Math.min(0,before))bone.quaternion.copy(base);
     }
     if(minTailZ()<floorLimit-1e-4){
-      // Do not worsen an authored intersection. Leave the raw pose intact and
-      // track its own floor issue separately rather than raising the whole actor.
-      original.forEach((value,j)=>this.rig.byName['tail'+j].quaternion.copy(value));
+      // Keep the safe fraction of the existing flex instead of abruptly
+      // dropping the whole secondary motion when a side vertex meets the floor.
+      // Raw pose is a safe lower bound relative to its own penetration.
+      const bones=original.map((_,j)=>this.rig.byName['tail'+j]);
+      const posed=bones.map(b=>b.quaternion.clone());
+      const blend=u=>bones.forEach((b,j)=>b.quaternion.copy(original[j]).slerp(posed[j],u));
+      let safe=0, unsafe=1;
+      for(let pass=0;pass<6;pass++){
+        const mid=(safe+unsafe)/2;
+        blend(mid);
+        if(minTailZ()>=floorLimit)safe=mid;
+        else unsafe=mid;
+      }
+      blend(safe);
     }
     if(dt>0 || !this.previousPelvis)this.previousPelvis={now,rotation};
   }

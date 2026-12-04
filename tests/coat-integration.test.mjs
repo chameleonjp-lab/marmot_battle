@@ -189,12 +189,12 @@ test('sampled game phases: compare feet/pad slip and tail clearance with the sam
     for(let t=0;t<=stop;t+=40){
       if(mode==='battle')m.advanceTo(t,t===0?[0,1].flatMap(actor=>[0,1].map(side=>({actor,side,action:'push',t:0}))):[]);
       pose.apply(mode,t,m,0);
-      const mins=coat.actors.map(a=>{a.syncSkin();const p=a.rig.actor.position.clone();return Math.min(...a.tailUnderside.map(i=>a.vertex(i,p).z));});
+      const mins=coat.actors.map(a=>{a.syncSkin();return a.tailMinimumZ();});
       for(const a of coat.actors)for(const name of fixed)out.rawMinimumSole=Math.min(out.rawMinimumSole,a.soleZ(name));
       coat.apply(mode,t,m);
       coat.actors.forEach((a,role)=>{
         const v=a.rig.actor.position.clone();
-        const tail=Math.min(...a.tailUnderside.map(i=>a.vertex(i,v).z));
+        const tail=a.tailMinimumZ();
         maxTailIncrease=Math.max(maxTailIncrease,Math.min(0,mins[role])-tail);
         out.minimumTail=Math.min(out.minimumTail,tail);
         for(const [i,leg] of fixed.entries()){
@@ -376,4 +376,35 @@ test('both corners of attached coat tips remain above floor in the recorded tie 
   }
   assert.ok(checked>100000);
   assert.ok(min>=-1e-4,'an attached tip corner penetrates the plane: '+min);
+});
+
+
+test('a side vertex of the tail does not cross the arena plane during either mirrored tie finish',()=>{
+  const rows=[];
+  for(const round of [0,1]){
+    const pose=new DuelPose({template,manifest,clips}), scene=new Scene();scene.add(pose.group);
+    const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);
+    pose.beforeCoatPin=()=>coat.beforePin();
+    const m=new Match();m.advanceTo(60000);if(!m.result){m.overtime();m.advanceTo(8000);}
+    let actual=Infinity,raw=Infinity,strands=Infinity;
+    for(let t=0;t<=1200;t+=7){
+      pose.apply('finish',t,m,round);
+      const z=coat.actors.map(a=>{
+        a.syncSkin();
+        assert.ok(a.tailSurface.get(a.mesh)?.includes(5512),'lateral tail surface omitted');
+        return a.tailMinimumZ();
+      });
+      raw=Math.min(raw,...z);
+      coat.apply('finish',t,m);
+      for(const a of coat.actors){
+        actual=Math.min(actual,a.tailMinimumZ());
+        const cards=a.cardP;
+        for(let i=0;i<768;i++)if(Math.min(cards.getZ(4*i),cards.getZ(4*i+1))>=0)
+          strands=Math.min(strands,cards.getZ(4*i+2),cards.getZ(4*i+3));
+      }
+    }
+    rows.push({round,raw,actual,strands});
+    assert.ok(raw>0 && actual>=-1e-4 && strands>=-1e-4,JSON.stringify(rows));
+  }
+  console.log('Tie finish: dense tail skin and supported strands',JSON.stringify(rows));
 });
