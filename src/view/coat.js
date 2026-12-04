@@ -294,7 +294,7 @@ export class ActorCoat {
     // Only ease the visible soles above the ground plane. This is post-pose
     // presentation; do not move match coordinates or change a recorded file.
     const combat=mode==='battle'||mode==='paused';
-    if(!combat&&mode!=='intro'&&mode!=='finish'&&mode!=='result')return;
+    if(!combat&&mode!=='intro'&&mode!=='regroup'&&mode!=='finish'&&mode!=='result')return;
     this.syncSkin();
     for(const n of combat?['HL','HR']:['FL','FR','HL','HR']){
       const z=this.soleZ(n);

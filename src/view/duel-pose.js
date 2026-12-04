@@ -16,6 +16,9 @@ const ease = (n) => {
 };
 const names = ['FL', 'FR', 'HL', 'HR'];
 const muzzle = new T.Vector3();
+const REJOIN_MS = 1250;
+const REJOIN_IN_MS = 360;
+const REJOIN_OUT_MS = 290;
 export class DuelPose {
   constructor(assets) {
     this.assets = assets;
@@ -34,6 +37,39 @@ export class DuelPose {
       { x: 0, z: 0 },
     ];
     this.lastPosition = 0;
+    this.lastMode = null;
+    this.rejoinFrom = this.rejoinTo = null;
+  }
+  snapshot() {
+    return {
+      shift: this.group.position.x,
+      rigs: this.rigs.map(rig => ({
+        position: rig.actor.position.clone(),
+        rotation: rig.actor.quaternion.clone(),
+        pelvis: rig.bones[0].position.clone(),
+        joints: rig.bones.map(bone => bone.quaternion.clone()),
+      })),
+    };
+  }
+  blendTo(pose, amount) {
+    this.rigs.forEach((rig, role) => {
+      const from = pose.rigs[role];
+      rig.actor.position.lerp(from.position, amount);
+      rig.actor.quaternion.slerp(from.rotation, amount);
+      rig.bones[0].position.lerp(from.pelvis, amount);
+      rig.bones.forEach((bone, i) => bone.quaternion.slerp(from.joints[i], amount));
+    });
+  }
+  pinPalms(match) {
+    // Resolve the upper pair first, then repeat both pairs after their targets
+    // have moved with the other rig. The neutral overtime endpoint uses this
+    // same solver so it terminates where the first controllable frame starts.
+    for (const name of ['FR', 'FL', 'FR', 'FL'])
+      for (const [role, rig] of this.rigs.entries()) {
+        if (match?.paws[role][name === 'FL' ? 0 : 1].mode === 'regrip') continue;
+        const goal = patchWorld(this.rigs[1 - role], name, this.targets[role][name]);
+        pin(rig.limbs[name], goal);
+      }
   }
   footstep(side, t) {
     const progress = clamp((t - this.stepStart) / 400);
@@ -53,6 +89,16 @@ export class DuelPose {
       frame = heldFrame(manifest.clips[id]) + 12;
     let stand = 1,
       shift = 0;
+    if (mode === 'regroup' && this.lastMode !== mode) {
+      // Take the last displayed pose, including the contact and floor
+      // correction, before sampling a separate authored transition clip.
+      this.rejoinFrom = this.lastMode === 'battle' || this.lastMode === 'paused' ? this.snapshot() : null;
+      this.group.position.x = 0;
+      this.group.updateMatrixWorld();
+      this.rigs.forEach((rig, role) => sample(rig, clips[id], role, frame));
+      this.pinPalms();
+      this.rejoinTo = this.snapshot();
+    }
     if (mode === 'home' || mode === 'help' || mode === 'loading') {
       id = 'probe';
       frame = 148 + 13 * (1 + Math.sin(elapsed / 1700));
@@ -62,7 +108,8 @@ export class DuelPose {
       stand = ease((elapsed - 1250) / 1750);
     } else if (mode === 'regroup') {
       id = 'rejoin';
-      frame = (manifest.clips[id].frames - 1) * (0.49 + 0.29 * ease(elapsed / 1250));
+      frame = (manifest.clips[id].frames - 1) * (0.49 + 0.29 * ease(elapsed / REJOIN_MS));
+      shift = (this.rejoinFrom?.shift ?? 0) * (1 - ease(elapsed / REJOIN_IN_MS));
     } else if (mode === 'finish' || mode === 'result') {
       id = baseClip;
       const f = ease(elapsed / 1050);
@@ -205,16 +252,13 @@ export class DuelPose {
     }
     if (fighting) {
       this.beforeCoatPin?.();
-      // Both upper contacts land on the chest first. Both low contacts then follow the
-      // other forearm after its shoulder has moved, including mixed push/brace poses.
-      for (const name of ['FR', 'FL', 'FR', 'FL'])
-        for (const [role, rig] of this.rigs.entries()) {
-          const paw = match.paws[role][name === 'FL' ? 0 : 1];
-          if (paw.mode === 'regrip') continue;
-          const goal = patchWorld(this.rigs[1 - role], name, this.targets[role][name]);
-          pin(rig.limbs[name], goal);
-        }
+      this.pinPalms(match);
+    } else if (mode === 'regroup') {
+      if (this.rejoinFrom && elapsed < REJOIN_IN_MS) this.blendTo(this.rejoinFrom, 1 - ease(elapsed / REJOIN_IN_MS));
+      if (this.rejoinTo && elapsed > REJOIN_MS - REJOIN_OUT_MS)
+        this.blendTo(this.rejoinTo, ease((elapsed - (REJOIN_MS - REJOIN_OUT_MS)) / REJOIN_OUT_MS));
     }
+    this.lastMode = mode;
     return { stand, shift };
   }
 }

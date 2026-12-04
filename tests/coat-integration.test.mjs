@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {gunzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
-import {Scene} from 'three';
+import {Scene,Vector3} from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {DuelPose} from '../src/view/duel-pose.js';
 import {DuelCoat,validCoat,CoatQuality} from '../src/view/coat.js';
@@ -562,4 +562,41 @@ test('finishing walk blends into feeding without a one-frame elbow jump',()=>{
   }
   console.log('Finish transition elbow shift (7 ms):',JSON.stringify(rows));
   assert.ok(rows.every(r=>r.jump<3),JSON.stringify(rows));
+});
+
+test('overtime animation joins both sides of the timed rejoin without jumping the rigs',()=>{
+  const probes=['head','scapulaL','scapulaR','palmL','palmR','footL','footR','tail2'];
+  for(const round of [0,1]) for(const lateRegrip of [false,true]){
+    const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+    const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);coat.quality.level=0;
+    pose.beforeCoatPin=()=>coat.beforePin();
+    const m=new Match();
+    const frame=(mode,t)=>{
+      pose.apply(mode,t,m,round);coat.apply(mode,t,m);
+      return pose.rigs.flatMap(r=>probes.map(n=>r.byName[n].getWorldPosition(new Vector3())));
+    };
+    if(lateRegrip)m.advanceTo(29800,[{t:29800,actor:round,side:1-round,action:'regrip'}]);
+    m.advanceTo(29983);
+    const play=frame('battle',29983);
+    m.advanceTo(30000);
+    assert.equal(m.phase,'regroup');
+    const rejoin=frame('regroup',0);
+    for(let t=17;t<=1233;t+=17)frame('regroup',t);
+    const finish=frame('regroup',1249);
+    m.overtime();pose.reset();coat.reset();
+    const resumed=frame('battle',0);
+    const max=(a,b)=>Math.max(...a.map((v,i)=>v.distanceTo(b[i])));
+    assert.ok(max(play,rejoin)<1, 'entry changed pose by '+max(play,rejoin));
+    // Neutral battle uses the physical coat contact envelope; non-contact
+    // landmarks should not move, and palms should only settle against that
+    // envelope within the unchanged G5 palm/coat allowance (0.8% L).
+    for(let i=0;i<finish.length;i++){
+      const name=probes[i%probes.length];
+      const movement=finish[i].distanceTo(resumed[i]);
+      assert.ok(movement<(name.startsWith('palm')?LENGTH*.008:1), 'exit changed '+name+' by '+movement);
+    }
+    assert.equal(m.phase,'overtime');
+    assert.equal(m.now,0);
+    assert.equal(m.limit,8000);
+  }
 });
