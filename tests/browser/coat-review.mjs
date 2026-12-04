@@ -125,8 +125,8 @@ try{
     await writeFile(dest+'/normal-timing.json',JSON.stringify(stats,null,2));
     await context.close();
   }else if(mode==='frames'||mode==='angles'){
-    const page=await b.newPage({viewport:{width:700,height:402},locale:'ja-JP'});
     for(const variant of ['base','fur','full']){
+      const page=await b.newPage({viewport:{width:700,height:402},locale:'ja-JP'});
       await start(page,variant);
       await freezeBattle(page);
       await page.addStyleTag({content:'#player,.contact,#signal,#status{visibility:hidden}'});
@@ -142,8 +142,8 @@ try{
         }
         await writeFile(dest+'/'+[variant,kind,Number(swap),Number(light)].join('-')+'.json',JSON.stringify(log));
       }
+      await page.close();
     }
-    await page.close();
   }else if(mode==='clips'){
     const page=await b.newPage({viewport:{width:700,height:402},locale:'ja-JP'});
     await start(page,'full');
