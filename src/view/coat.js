@@ -119,6 +119,12 @@ export class ActorCoat {
     this.previousPelvis=null;this.tail.forEach(v=>v.set(0,0,0));
   }
   length(i){return this.data.bytes[i*6+1]/255*.012*LENGTH;}
+  syncSkin(){
+    // CPU sampling must see the same joint world matrices and attached bind inverse
+    // as the next GPU draw. updateWorldMatrix on the mesh alone does neither.
+    this.rig.actor.parent?.updateWorldMatrix(true,false);
+    this.rig.actor.updateMatrixWorld(true);
+  }
   vertex(i,out,depth=0){
     const {mesh}=this;
     out.fromBufferAttribute(mesh.geometry.attributes.position,i);
@@ -150,7 +156,6 @@ export class ActorCoat {
     return [tangent(1),tangent(2)];
   }
   update(t,paws){
-    this.mesh.updateWorldMatrix(true,false);
     const field=this.field;
     const changed=field.step(t,paws);
     this.floorState ??= new Float32Array(this.floor.length);
@@ -199,7 +204,7 @@ export class ActorCoat {
     this.card.geometry.setDrawRange(0,limit*6);
     if(!limit)return;
     const {mesh,data,state}=this, ids=mesh.geometry.index;
-    mesh.updateWorldMatrix(true,false);
+    this.syncSkin();
     const normalize=(i)=> (data.bytes[i]-127.5)/127.5;
     for(let i=0;i<limit;i++){
       const face=data.layout.cards[i], ia=ids.getX(face*3),ib=ids.getX(face*3+1),ic=ids.getX(face*3+2);
@@ -237,7 +242,7 @@ export class DuelCoat {
     const dt=this.mode===family && mode!=='paused' ? clamp(time-this.last,0,250):0;
     if(this.mode!==family)this.actors.forEach(a=>{a.previousPelvis=null;});
     this.mode=family;this.last=time;this.t+=dt;
-    this.actors.forEach(a=>{a.setTail(this.t,dt);a.mesh.updateWorldMatrix(true,false);});
+    this.actors.forEach(a=>{a.setTail(this.t,dt);a.syncSkin();});
     const targets=[[],[]], links=[];
     if(keyed)for(const [role,a] of this.actors.entries()){
       const other=this.actors[1-role];
@@ -268,7 +273,10 @@ export class DuelCoat {
       const target=other.surface(cn,true).p;
       // Refuse a large visual correction if the old pose is already outside the validated range.
       const base=padWorld(limb);
-      if(base.distanceTo(target)<LENGTH*.016)pin(limb,target);
+      if(base.distanceTo(target)<LENGTH*.016){
+        pin(limb,target);
+        this.actors[role].syncSkin();
+      }
     }
     if(mode==='battle')this.quality.sample(performance.now());
     else this.quality.reset();

@@ -123,3 +123,22 @@ test('sustained long draw frames downshift; resetting a suspended interval is no
   q.reset();q.sample(60000);q.sample(60016);
   assert.equal(q.level,256);
 });
+
+test('strand roots agree with the rendered skin after moving and turning before the first draw',()=>{
+  const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);
+  pose.apply('intro',450,new Match(),0);
+  const a=coat.actors[0];
+  a.rig.actor.position.addScalar(26);
+  a.rig.actor.rotateZ(.35);
+  a.drawCards(256);
+  scene.updateMatrixWorld(true);
+  const idx=a.mesh.geometry.index;
+  for(let k=0;k<256;k++){
+    const f=layout.cards[k], c=a.rig.actor.position.clone().set(0,0,0);
+    for(let j=0;j<3;j++)c.addScaledVector(a.vertex(idx.getX(f*3+j),c.clone()),1/3);
+    const root=a.rig.actor.position.clone().fromBufferAttribute(a.cardP,4*k)
+      .add(a.rig.actor.position.clone().fromBufferAttribute(a.cardP,4*k+1)).multiplyScalar(.5);
+    assert.ok(c.distanceTo(root)<.0001,'detached root '+k+' '+c.distanceTo(root));
+  }
+});
