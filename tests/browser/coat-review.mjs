@@ -40,6 +40,13 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     if(mode!==trace.at(-1)?.mode)trace.push({mode,now,position:match?.position,result:match?.result});
   };
   window.coatStats=()=>({active:!!arena?.coat, intervals,delay,trace,level:arena?.coat?.quality.level});
+  window.coatDrawnCards=()=>arena.coat.actors.map(a=>a.card.visible?a.card.geometry.drawRange.count/6:0);
+  window.coatQualityProbe=()=>{
+    const q=arena.coat.quality;
+    q.reset();
+    for(let t=0;t<=13400;t+=300)q.sample(t);
+    return q.level;
+  };
   window.runCoatBenchmark=async(ms=30000,budget=768)=>{
     // Diagnostic only. Keep the camera and context fixed and replay the same
     // nine-second active excerpt repeatedly, resetting only between excerpts.
@@ -431,6 +438,38 @@ try{
     assert.equal((await page.evaluate(()=>coatStats())).active,true);
     await page.screenshot({path:dest+'/context-restored-landscape.png'});
     await page.close();
+  }else if(mode==='quality-rematch'){
+    const rows=[];
+    for(const [width,height] of [[402,700],[700,402]]){
+      const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
+      await start(page,'full');
+      const time=new Date('2026-12-04T14:00:00Z');
+      await page.clock.install({time});
+      await page.clock.pauseAt(new Date(time.valueOf()+2000));
+      await page.locator('#start').dispatchEvent('click');
+      await page.getByRole('button',{name:'導入を飛ばす'}).dispatchEvent('click');
+      await page.clock.fastForward(60);
+      const reduced=await page.evaluate(()=>coatQualityProbe());
+      await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+      assert.equal(await page.locator('#game').getAttribute('data-mode'),'paused');
+      const paused=await page.evaluate(()=>coatStats().level);
+      await page.getByRole('button',{name:'再開',exact:true}).dispatchEvent('click');
+      await page.clock.fastForward(80);
+      const resumed=await page.evaluate(()=>coatStats().level);
+      await page.clock.fastForward(31000);
+      await page.clock.fastForward(2400);
+      assert.equal(await page.locator('#game').getAttribute('data-mode'),'result');
+      await page.getByRole('button',{name:'もう一戦',exact:true}).dispatchEvent('click');
+      await page.waitForSelector('#game[data-mode=intro]');
+      await page.clock.fastForward(300);
+      const rematch=await page.evaluate(()=>coatStats().level);
+      const rendered=await page.evaluate(()=>coatDrawnCards());
+      rows.push({width,height,reduced,paused,resumed,rematch,rendered});
+      await page.screenshot({path:dest+'/quality-rematch-'+width+'.png'});
+      await page.close();
+    }
+    await writeFile(dest+'/quality-rematch.json',JSON.stringify({revision,rows},null,2));
+    for(const r of rows)assert.deepEqual([r.reduced,r.paused,r.resumed,r.rematch,r.rendered],[0,0,0,768,[768,768]],JSON.stringify(r));
   }else if(mode==='finish-restore'){
     const cases=[];
     for(const [width,height,overlap] of [[402,700,false],[700,402,true]]){

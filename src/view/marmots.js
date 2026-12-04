@@ -75,9 +75,12 @@ export class Arena {
     this.coat = assets.coat ? new DuelCoat(this.rigs,assets.coat,this.scene) : null;
     if(this.coat)this.pose.beforeCoatPin=()=>this.coat.beforePin();
   }
-  reset() {
+  reset({freshMatch=false}={}) {
     this.pose.reset();
     this.coat?.reset();
+    // The quality budget can only step down during one match. A rematch
+    // starts at the standard budget; an overtime round is still the same match.
+    if (freshMatch && this.coat) this.coat.quality.level=768;
   }
   resize() {
     const w = this.canvas.clientWidth,

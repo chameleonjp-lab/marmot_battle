@@ -16,7 +16,7 @@ if(!identical){
 rows.push({label:'reproduce coat maps',exit:0,error:null});
 for(const [label,args] of [
   ['test',['npm','test']],['build',['npm','run','build']],['match',['npm','run','test:browser']],
-  ['coverage',['node','tests/browser/coat-review.mjs','verify']],['ground',['node','tests/browser/coat-review.mjs','floor']],['finish-arm',['node','tests/browser/coat-review.mjs','finish-arm']],['upload',['node','tests/browser/coat-review.mjs','upload']],['restore',['node','tests/browser/coat-review.mjs','restore']],['finish-restore',['node','tests/browser/coat-review.mjs','finish-restore']],['perf-interrupt',['node','tests/browser/coat-review.mjs','perf-interrupt']],
+  ['coverage',['node','tests/browser/coat-review.mjs','verify']],['ground',['node','tests/browser/coat-review.mjs','floor']],['finish-arm',['node','tests/browser/coat-review.mjs','finish-arm']],['upload',['node','tests/browser/coat-review.mjs','upload']],['restore',['node','tests/browser/coat-review.mjs','restore']],['finish-restore',['node','tests/browser/coat-review.mjs','finish-restore']],['quality-rematch',['node','tests/browser/coat-review.mjs','quality-rematch']],['perf-interrupt',['node','tests/browser/coat-review.mjs','perf-interrupt']],
 ]){
   const [command,...params]=args;
   const r=spawnSync(command,params,{stdio:'inherit',env:{...process.env,COAT_EVIDENCE:dest,COAT_REVISION:sha}});

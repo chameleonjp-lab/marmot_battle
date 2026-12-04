@@ -214,7 +214,7 @@ async function start() {
     ids.clear();
     held.clear();
     needs = [];
-    arena.reset();
+    arena.reset({freshMatch:true});
     change('intro');
   } catch (e) {
     if (ticket === generation) {
