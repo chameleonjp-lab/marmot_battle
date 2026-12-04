@@ -581,7 +581,13 @@ test('overtime animation joins both sides of the timed rejoin without jumping th
     m.advanceTo(30000);
     assert.equal(m.phase,'regroup');
     const rejoin=frame('regroup',0);
-    for(let t=17;t<=1233;t+=17)frame('regroup',t);
+    for(let t=8;t<=1248;t+=8){
+      frame('regroup',t);
+      for(const a of coat.actors){
+        a.syncSkin();
+        assert.ok(a.tailMinimumZ()>=-1e-4, 'rejoin tail is below the floor at '+t+': '+a.tailMinimumZ());
+      }
+    }
     const finish=frame('regroup',1249);
     m.overtime();pose.reset();coat.reset();
     const resumed=frame('battle',0);

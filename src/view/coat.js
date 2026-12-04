@@ -384,6 +384,31 @@ export class ActorCoat {
     }
     return min;
   }
+  clearRejoinTail(){
+    // Slerping two valid poses can still arc the tail through the floor.
+    // Correct only the interpolated presentation, not the source motion.
+    this.syncSkin();
+    if(this.tailMinimumZ()>=0)return;
+    const base=this.rig.byName.tail0;
+    const direction=this.rig.byName.tail2.getWorldPosition(V()).sub(base.getWorldPosition(V()));
+    const axis=V().set(direction.y,-direction.x,0);
+    if(axis.lengthSq()<1e-6)return;
+    axis.normalize().applyQuaternion(base.parent.getWorldQuaternion(new T.Quaternion()).invert());
+    const authored=base.quaternion.clone(),trial=new T.Quaternion();
+    const at=angle=>{
+      base.quaternion.copy(trial.setFromAxisAngle(axis,angle)).multiply(authored);
+      this.syncSkin();
+      return this.tailMinimumZ();
+    };
+    let low=0,high=8*Math.PI/180;
+    const goal=.006;
+    if(at(high)<goal){base.quaternion.copy(authored);return;}
+    for(let i=0;i<9;i++){
+      const mid=(low+high)/2;
+      if(at(mid)>=goal)high=mid;else low=mid;
+    }
+    at(high);
+  }
   setTail(t,dt){
     const pelvis=this.rig.byName.pelvis, now=pelvis.getWorldPosition(V()), rotation=pelvis.getWorldQuaternion(new T.Quaternion());
     const vel=V(), turn=V();
@@ -515,6 +540,7 @@ export class DuelCoat {
     this.actors.forEach(a=>{
       a.floorPose(mode);
       if(biting)a.clearForearms();
+      if(mode==='regroup')a.clearRejoinTail();
       a.setTail(this.t,dt);a.syncSkin();
     });
     const targets=[[],[]], effort=[[0,0],[0,0]], links=[];
