@@ -143,6 +143,33 @@ test('strand roots agree with the rendered skin after moving and turning before 
   }
 });
 
+test('each visible strand follows groom and slide at its barycentric root, independent of face winding origin',()=>{
+  const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene),a=coat.actors[0];
+  pose.apply('intro',450,new Match(),0);
+  for(const card of a.cardVertices){
+    const mean=k=>(card.ids.reduce((sum,i)=>sum+bytes[i*6+k],0)/3-127.5)/127.5;
+    assert.ok(Math.abs(card.lateral-mean(4))<1e-12,'rest lateral was taken from the wrong corner');
+    assert.ok(Math.abs(card.vertical-mean(5))<1e-12,'rest vertical was taken from the wrong corner');
+  }
+  const j=a.cardVertices.findIndex(c=>c.det>1e-4);
+  assert.ok(j>=0);
+  const {ids,u0,v0,uu,uv,vv,det}=a.cardVertices[j];
+  a.state.setXYZW(ids[0],0,0,.62,-.37);
+  a.state.setXYZW(ids[1],0,0,-.21,.47);
+  a.state.setXYZW(ids[2],0,0,.13,.16);
+  a.drawCards(j+1);
+  const first=a.cardP.array.slice(j*12,j*12+12);
+  // Cycle the same three corners, not reverse their orientation. Geometry
+  // and the centre's three samples are identical.
+  const u=v0.clone().sub(u0),v=u0.clone().negate();
+  a.cardVertices[j]={...a.cardVertices[j],ids:[ids[1],ids[2],ids[0]],u0:u,v0:v,
+    uu:u.lengthSq(),uv:u.dot(v),vv:v.lengthSq(),det};
+  a.drawCards(j+1);
+  const next=a.cardP.array.slice(j*12,j*12+12);
+  first.forEach((value,k)=>assert.ok(Math.abs(value-next[k])<.0001,'changing the first corner rotated the strand'));
+});
+
 test('protected surface mask is dry and no strand bridges an excluded vertex',()=>{
   const protectedVertices=new Set(layout.protected.map(([i])=>i));
   for(const face of [342,9403,9534,9547])

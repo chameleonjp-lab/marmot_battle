@@ -185,8 +185,10 @@ export class ActorCoat {
       const uu=u0.lengthSq(),uv0=u0.dot(v0),vv=v0.lengthSq(),det=uu*vv-uv0*uv0;
       // Rest strand parameters are immutable, even when the skin deforms.
       const length=(this.length(ids[0])+this.length(ids[1])+this.length(ids[2]))/3;
-      const lateral=(data.bytes[ids[0]*6+4]-127.5)/127.5;
-      const vertical=(data.bytes[ids[0]*6+5]-127.5)/127.5;
+      // The root is the triangle centroid, not its first indexed corner.
+      // Use the same barycentric weights for the authored flow as the root.
+      const groomAtRoot=k=>(ids.reduce((sum,id)=>sum+data.bytes[id*6+k],0)/3-127.5)/127.5;
+      const lateral=groomAtRoot(4),vertical=groomAtRoot(5);
       this.cardVertices.push({ids,u0,v0,uu,uv:uv0,vv,det,length,lateral,vertical});
       const u=ids.reduce((s,v)=>s+sourceUV.getX(v)/3,0),v=ids.reduce((s,j)=>s+sourceUV.getY(j)/3,0);
       for(let k=0;k<4;k++)uv.push(u,v);
@@ -441,7 +443,9 @@ export class ActorCoat {
       point(ia,a);point(ib,b);point(ic,c);
       center.copy(a).add(b).add(c).multiplyScalar(1/3);
       n.crossVectors(edge.subVectors(b,a),x.subVectors(c,a)).normalize();
-      f.set(1,lateral+state.getZ(ia),vertical+state.getW(ia));
+      const slideSide=(state.getZ(ia)+state.getZ(ib)+state.getZ(ic))/3;
+      const slideUp=(state.getW(ia)+state.getW(ib)+state.getW(ic))/3;
+      f.set(1,lateral+slideSide,vertical+slideUp);
       // Lift the authored direction into the posed triangle's tangent basis, not
       // the body transform alone; a bent wrist needs the same groom rotation.
       const uf=f.dot(u0),vf=f.dot(v0);
