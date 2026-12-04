@@ -9,7 +9,9 @@ const dest=resolve(process.env.COAT_EVIDENCE??'test-results/coat');
 
 await mkdir(dest,{recursive:true});
 const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
-  import {Vector3} from 'three';
+  import {Vector3,Scene,BufferGeometry,Float32BufferAttribute,Mesh,ShaderMaterial,WebGLRenderTarget,LinearSRGBColorSpace,FrontSide,DoubleSide} from 'three';
+  import {contactPatch} from './src/view/coat-surface.js';
+  import {contactPressure} from './src/view/coat.js';
   import {Arena} from './src/view/marmots.js';
   import {Match} from './src/battle/match.js';
   import './src/app.js';
@@ -174,7 +176,7 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     cam.left=-h*arena.w/arena.h/2;cam.right=-cam.left;cam.top=h/2;cam.bottom=-h/2;cam.updateProjectionMatrix();
     arena.renderer.render(arena.scene,cam);
   };
-  window.measureLoadVisibility=()=>{
+  window.measureEffortCue=()=>{
     const {renderer,scene,camera,coat}=arena;
     const canvas=renderer.domElement, target=document.createElement('canvas');
     target.width=canvas.width;target.height=canvas.height;
@@ -197,6 +199,86 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
       peak=Math.max(peak,delta);
     }
     return {visible,peak,viewport:[target.width,target.height],load:saved.map(x=>x.toArray())};
+  };
+  // Test-only ID pass: direct view of a specific palm and its opposed
+  // receiving patch, not the change in shoulder/forearm lighting.
+  window.measurePalmDepth=(key)=>{
+    const {renderer,scene,camera,coat}=arena;
+    const role=key>>1,k=key%2,a=coat.actors[role],other=coat.actors[1-role],contact=coat.active.get(key);
+    const name=coat.contacts[k].name, letter=name[1];
+    const xyz=new Vector3();
+    const buffers=(owner,o,mark)=>{
+      const {position}=o.geometry.attributes, index=o.geometry.index, sam=owner.sampler(o);
+      const positions=[], strength=[], cache=new Map();
+      for(let i=0;i<index.count;i+=3){
+        const ids=[index.getX(i),index.getX(i+1),index.getX(i+2)];
+        const weights=ids.map(mark);
+        if(Math.max(...weights)<=.10)continue;
+        for(const [j,id] of ids.entries()){
+          if(!cache.has(id)){
+            xyz.fromBufferAttribute(position,id);
+            if(o===owner.mesh){
+              cache.set(id,owner.vertex(id,new Vector3(),owner.state.getX(id)));
+            }else cache.set(id,sam.point(id,new Vector3(),xyz.x,xyz.y,xyz.z));
+          }
+          const p=cache.get(id);positions.push(p.x,p.y,p.z);strength.push(weights[j]);
+        }
+      }
+      return {positions,strength};
+    };
+    const parts=[];
+    a.syncSkin();other.syncSkin();
+    a.rig.actor.traverse(o=>{
+      if(!o.isSkinnedMesh)return;
+      const {skinIndex,skinWeight}=o.geometry.attributes;
+      const paw=o.skeleton.bones.map(b=>{
+        const n=b.name.replace(/^A_/,'');return n==='palm'+letter||n.startsWith(name+'digit');
+      });
+      const weights=Array.from({length:skinWeight.count},(_,i)=>[0,1,2,3].reduce((sum,j)=>
+        sum+(paw[skinIndex.getComponent(i,j)]?skinWeight.getComponent(i,j):0),0));
+      parts.push(buffers(a,o,i=>Math.max(0,(weights[i]-.35)/.65)));
+    });
+    const result={active:!!contact,palm:null,patch:null,pressure:contact?contactPressure(clip,role,k):0};
+    const target=new WebGLRenderTarget(renderer.domElement.width,renderer.domElement.height,{depthBuffer:true});
+    target.texture.colorSpace=LinearSRGBColorSpace;
+    const original=renderer.getRenderTarget(), auto=renderer.autoClear;
+    const read=()=>{const buf=new Uint8Array(target.width*target.height*4);renderer.readRenderTargetPixels(target,0,0,target.width,target.height,buf);return buf;};
+    const shade=new ShaderMaterial({
+      vertexShader:'attribute float strength; varying float vStrength; void main(){vStrength=strength;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+      fragmentShader:'varying float vStrength; void main(){if(vStrength<.10)discard;gl_FragColor=vec4(1.,0.,1.,1.);}',
+      depthWrite:false,polygonOffset:true,polygonOffsetFactor:-.1,polygonOffsetUnits:-1,
+    });
+    const count=(before,after)=>{
+      let count=0;
+      for(let j=0;j<after.length;j+=4)if(after[j]===255&&after[j+1]===0&&after[j+2]===255 &&
+        (!before||before[j]!==255||before[j+1]!==0||before[j+2]!==255))count++;
+      return count;
+    };
+    const sample=parts=>{
+      const idScene=new Scene(), geometry=new BufferGeometry();
+      geometry.setAttribute('position',new Float32BufferAttribute(parts.flatMap(p=>p.positions),3));
+      geometry.setAttribute('strength',new Float32BufferAttribute(parts.flatMap(p=>p.strength),1));
+      const mesh=new Mesh(geometry,shade);mesh.frustumCulled=false;idScene.add(mesh);
+      try{
+        renderer.autoClear=true;
+        renderer.render(scene,camera);const before=read();
+        renderer.autoClear=false;
+        shade.depthTest=true;shade.side=FrontSide;renderer.render(idScene,camera);const visible=count(before,read());
+        renderer.autoClear=true;
+        shade.depthTest=false;shade.side=DoubleSide;renderer.render(idScene,camera);const potential=count(null,read());
+        return {visible,potential};
+      }finally{geometry.dispose();}
+    };
+    try{
+      renderer.setRenderTarget(target);
+      result.palm=sample(parts);
+      if(contact){
+        const p=contactPatch(coat.graphs[k],contact);
+        const w=new Map(p.indices.map((id,n)=>[id,p.weights[n]]));
+        result.patch=sample([buffers(other,other.mesh,id=>w.get(id)??0)]);
+      }
+      return result;
+    }finally{renderer.setRenderTarget(original);renderer.autoClear=auto;target.dispose();shade.dispose();}
   };
   window.captureGroundFinish=()=>{
     locked=true;
@@ -281,12 +363,13 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     });
   };
   let clip;
-  window.captureDuel=(kind,t,swap,light,continuous=false)=>{
+  window.captureDuel=(kind,t,swap,light,continuous=false,heldOverride=null)=>{
     locked=true;
     if(arena.coat){arena.coat.quality.sample=()=>{};arena.coat.quality.level=light?256:768;}
     if(!continuous||t===0){arena.reset();clip=new Match();}
     const m=clip;
-    const commands=kind==='grip'?[{actor:swap?1:0,side:swap?1:0,action:'regrip',t:0},{actor:swap?1:0,side:swap?0:1,action:'push',t:0}]:
+    const held=heldOverride??(swap?0:1);
+    const commands=kind==='grip'?[{actor:swap?1:0,side:1-held,action:'regrip',t:0},{actor:swap?1:0,side:held,action:'push',t:0}]:
       [0,1].flatMap(actor=>[0,1].map(side=>({actor,side,action:'push',t:0})));
     if(continuous){m.advanceTo(t,t?[]:commands);draw.call(arena,'battle',t,m,0);}
     else for(let until=0;until<=t;until+=20){m.advanceTo(until,until?[]:commands);draw.call(arena,'battle',until,m,0);}
@@ -387,7 +470,7 @@ try{
         const log=[],visible=[];
         for(let t=0;t<=1100;t+=50){
           log.push(await page.evaluate(([kind,t,mirror,light])=>captureDuel(kind,t,mirror,light,true),[kind,t,mirror,light]));
-          if(kind==='grip'&&(t===450||t===1100))visible.push(await page.evaluate(()=>measureLoadVisibility()));
+          if(kind==='grip'&&(t===450||t===1100))visible.push(await page.evaluate(()=>measureEffortCue()));
         }
         const role=mirror?1:0;
         assert.ok(log.some(row=>row.pressure.some(p=>p>.15)), 'played but no render pressure');
@@ -404,6 +487,34 @@ try{
       await page.close();
     }
     await writeFile(dest+'/combined.json',JSON.stringify({revision,rows},null,2));
+  }else if(mode==='contact-depth'){
+    const rows=[];
+    for(const [width,height] of [[402,700],[700,402]]){
+      const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
+      await start(page,'full');await freezeBattle(page);
+      for(let key=0;key<4;key++){
+        for(let t=0;t<=1150;t+=50){
+          const data=await page.evaluate(([key,t])=>{
+            captureDuel('grip',t,key>=2,false,true,key%2);
+            if(![400,450,500,950,1100].includes(t))return null;
+            return {effort:measureEffortCue(),depth:measurePalmDepth(key)};
+          },[key,t]);
+          if(data)rows.push({width,height,key,t,...data});
+          if(t===450||t===1100)await page.screenshot({path:dest+'/actual-'+width+'-paw'+key+'-'+t+'.png'});
+        }
+      }
+      await page.close();
+    }
+    await writeFile(dest+'/contact-depth.json',JSON.stringify({revision,rows},null,2));
+    assert.ok(rows.every(r=>r.depth.palm.potential>0),'palm ID pass missing geometry');
+    for(const {depth} of rows)for(const mask of [depth.palm,depth.patch].filter(Boolean))
+      assert.ok(mask.visible>=0&&mask.visible<=mask.potential,'invalid depth coverage');
+    const hold=rows.filter(r=>r.t===450);
+    for(const width of [402,700]){
+      const trials=hold.filter(r=>r.width===width);
+      assert.equal(trials.length,4);
+      assert.ok(trials.some(r=>r.depth.palm.visible>0&&r.depth.patch?.visible>0),'no visible near-palm control');
+    }
   }else if(mode==='upload'){
     const rows=[];
     for(const [width,height] of [[402,700],[700,402]]){
