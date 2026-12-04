@@ -431,6 +431,53 @@ try{
     assert.equal((await page.evaluate(()=>coatStats())).active,true);
     await page.screenshot({path:dest+'/context-restored-landscape.png'});
     await page.close();
+  }else if(mode==='finish-restore'){
+    const cases=[];
+    for(const [width,height,overlap] of [[402,700,false],[700,402,true]]){
+      const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
+      const time=new Date('2026-12-04T14:00:00Z');
+      await start(page,'full');
+      await page.clock.install({time});
+      await page.clock.pauseAt(new Date(time.valueOf()+2000));
+      await page.locator('#start').dispatchEvent('click');
+      await page.getByRole('button',{name:'導入を飛ばす'}).dispatchEvent('click');
+      await page.clock.fastForward(31000);
+      assert.equal(await page.locator('#game').getAttribute('data-mode'),'finish');
+      await page.clock.fastForward(420);
+      await page.evaluate(async()=>{
+        const canvas=document.querySelector('#animals'),ext=canvas.getContext('webgl2').getExtension('WEBGL_lose_context');
+        if(!ext)throw Error('WEBGL_lose_context unavailable');
+        window.restoreFinishGL=()=>new Promise(resolve=>{
+          canvas.addEventListener('webglcontextrestored',()=>resolve(),{once:true});ext.restoreContext();
+        });
+        await new Promise(resolve=>{
+          canvas.addEventListener('webglcontextlost',()=>resolve(),{once:true});ext.loseContext();
+        });
+      });
+      if(overlap){
+        await page.clock.fastForward(1000);
+        await page.evaluate(()=>{
+          Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+      }
+      await page.clock.fastForward(5000);
+      await page.evaluate(()=>restoreFinishGL());
+      if(overlap){
+        await page.clock.fastForward(1200);
+        await page.evaluate(()=>{
+          delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));
+        });
+      }
+      await page.clock.fastForward(500);
+      const early=await page.locator('#game').getAttribute('data-mode');
+      await page.clock.fastForward(1600);
+      const late=await page.locator('#game').getAttribute('data-mode');
+      cases.push({width,height,overlap,early,late});
+      await page.close();
+    }
+    await writeFile(dest+'/finish-restore.json',JSON.stringify({revision,cases},null,2));
+    for(const c of cases){assert.equal(c.early,'finish',JSON.stringify(c));assert.equal(c.late,'result',JSON.stringify(c));}
   }else if(mode==='perf-interrupt'){
     const page=await b.newPage({viewport:{width:402,height:700},locale:'ja-JP'});
     await start(page,'full');

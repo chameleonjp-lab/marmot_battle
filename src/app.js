@@ -35,7 +35,7 @@ let origin = performance.now(),
   seen = 0,
   needs = [],
   held = new Map(),
-  hiddenSince = null;
+  renderBlockedSince = null;
 let suspendedScene = null;
 let sceneFailure = false,
   contextLost = false;
@@ -43,6 +43,7 @@ function change(modeName) {
   lastDraw = -Infinity;
   mode = modeName;
   entered = performance.now();
+  if (renderBlockedSince !== null) renderBlockedSince = entered;
   $('game').dataset.mode = modeName;
   present();
 }
@@ -365,22 +366,29 @@ window.addEventListener('keyup', (e) => {
 window.addEventListener('blur', interrupted);
 window.addEventListener('orientationchange', interrupted);
 matchMedia('(orientation: portrait)').addEventListener('change', interrupted);
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    hiddenSince = performance.now();
-    interrupted();
-  } else if (hiddenSince !== null) {
-    entered += performance.now() - hiddenSince;
-    hiddenSince = null;
+// A non-renderable interval counts once, even if the screen is also hidden
+// while WebGL recovers. In particular it cannot spend the finish animation.
+function syncRenderClock() {
+  const now = performance.now();
+  if (document.hidden || contextLost) renderBlockedSince ??= now;
+  else if (renderBlockedSince !== null) {
+    entered += Math.max(0, now - renderBlockedSince);
+    renderBlockedSince = null;
   }
+}
+document.addEventListener('visibilitychange', () => {
+  syncRenderClock();
+  if (document.hidden) interrupted();
 });
 $('animals').addEventListener('webglcontextlost', (e) => {
   e.preventDefault();
   contextLost = true;
+  syncRenderClock();
   interrupted();
 });
 $('animals').addEventListener('webglcontextrestored', () => {
   contextLost = false;
+  syncRenderClock();
 });
 $('start').onclick = start;
 $('help').onclick = () => change('help');
