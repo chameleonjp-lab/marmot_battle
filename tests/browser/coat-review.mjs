@@ -147,6 +147,23 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     }
     return {visible,peak,viewport:[target.width,target.height],load:saved.map(x=>x.toArray())};
   };
+  window.captureGroundFinish=()=>{
+    locked=true;
+    const m=new Match();m.advanceTo(60000);
+    if(!m.result){m.overtime();m.advanceTo(8000);}
+    arena.reset();arena.coat.quality.sample=()=>{};arena.coat.quality.level=768;
+    for(let t=0;t<=2120;t+=20)draw.call(arena,'finish',t,m,0);
+    const rows=arena.coat.actors.map(a=>{
+      let samples=0,min=Infinity;
+      for(let i=0;i<768;i++){
+        const z=k=>a.cardP.getZ(i*4+k);
+        if(Math.min(z(0),z(1))<0)continue;
+        samples++;min=Math.min(min,z(2),z(3));
+      }
+      return {samples,min};
+    });
+    return {time:2120,rows,quality:arena.coat.quality.level};
+  };
   let clip;
   window.captureDuel=(kind,t,swap,light,continuous=false)=>{
     locked=true;
@@ -268,6 +285,18 @@ try{
       await page.close();
     }
     await writeFile(dest+'/combined.json',JSON.stringify({revision,rows},null,2));
+  }else if(mode==='floor'){
+    const rows=[];
+    for(const [width,height] of [[402,700],[700,402]]){
+      const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
+      await start(page,'full');await freezeBattle(page);
+      const data=await page.evaluate(()=>captureGroundFinish());
+      assert.equal(data.quality,768);
+      assert.ok(data.rows.every(r=>r.samples>600&&r.min>=-1e-4),'tip plane crossing: '+JSON.stringify(data));
+      await page.locator('#field').screenshot({path:dest+'/ground-finish-'+width+'.png'});
+      rows.push({width,height,...data});await page.close();
+    }
+    await writeFile(dest+'/ground-finish.json',JSON.stringify({revision,rows},null,2));
   }else if(mode==='restore'){
     const page=await b.newPage({viewport:{width:402,height:700},hasTouch:true,locale:'ja-JP'});
     await start(page,'full');

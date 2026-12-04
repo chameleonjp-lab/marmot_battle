@@ -355,3 +355,25 @@ test('low-rate contact can traverse connected strips without snapping to an unre
     assert.equal(projectContact(graph,pose,t,end,rest[0]).face,end);
   }
 });
+
+test('both corners of attached coat tips remain above floor in the recorded tie finish',()=>{
+  const scene=new Scene(),pose=new DuelPose({template,manifest,clips});scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);
+  pose.beforeCoatPin=()=>coat.beforePin();
+  coat.quality.sample=()=>{};
+  const match=new Match();
+  match.advanceTo(60000);
+  if(!match.result){match.overtime();match.advanceTo(8000);}
+  let min=Infinity,checked=0;
+  for(let t=0;t<=2600;t+=20){
+    pose.apply('finish',t,match,0);coat.apply('finish',t,match);
+    for(const a of coat.actors)for(let i=0;i<768;i++){
+      const z=(k)=>a.cardP.getZ(i*4+k);
+      if(Math.min(z(0),z(1))<0)continue;
+      checked++;
+      min=Math.min(min,z(2),z(3));
+    }
+  }
+  assert.ok(checked>100000);
+  assert.ok(min>=-1e-4,'an attached tip corner penetrates the plane: '+min);
+});

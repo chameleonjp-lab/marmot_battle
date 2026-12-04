@@ -368,8 +368,12 @@ export class ActorCoat {
       const pressure=(state.getY(ia)+state.getY(ib)+state.getY(ic))/3;
       const len=(this.length(ia)+this.length(ib)+this.length(ic))/3*(1-.6*pressure);
       tip.copy(center).addScaledVector(n,len*(.73-.36*pressure)).addScaledVector(f,len*(.64+.34*pressure));
-      if(center.z>=0&&tip.z<0)tip.z=0;
       edge.crossVectors(n,f).normalize().multiplyScalar(.18+len*.16);
+      // Test the lower edge of the tapered strip, not just its centerline.
+      // Keep both roots attached to the posed skin. If both are above the
+      // plane, lay the entire tip onto it instead of burying one corner.
+      const rimZ=Math.abs(edge.z);
+      if(center.z>=0)tip.z=Math.max(tip.z,center.z>=rimZ?.19*rimZ:0);
       local.crossVectors(edge,x.subVectors(tip,center)).normalize();
       for(let k=0;k<4;k++){
         x.copy(k<2?center:tip).addScaledVector(edge,(k%2?1:-1)*(k<2?1:.19));
