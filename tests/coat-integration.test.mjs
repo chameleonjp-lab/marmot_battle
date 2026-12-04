@@ -145,6 +145,8 @@ test('strand roots agree with the rendered skin after moving and turning before 
 
 test('protected surface mask is dry and no strand bridges an excluded vertex',()=>{
   const protectedVertices=new Set(layout.protected.map(([i])=>i));
+  for(const face of [342,9403,9534,9547])
+    assert.ok(!layout.cards.includes(face),'posed strand crosses the mouth detail mesh: '+face);
   assert.ok(protectedVertices.size>0);
   assert.deepEqual([...new Set(layout.protected.map(([,kind])=>kind))].sort(),[1,2,3,4,5]);
   const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
