@@ -43,7 +43,14 @@ export function makeCorridor(mesh, bytes, seed) {
   for(const {face,vertices} of corridor)for(const i of vertices){
     const id=key(i);(incident.get(id)??incident.set(id,new Set()).get(id)).add(face);
   }
-  return {corridor,rest,normals,origin,seed,neighbors,incident,key,faces};
+  const weldNormals=new Map();
+  for(const {vertices} of corridor)for(const i of vertices){
+    if(weldNormals.has(i))continue;
+    const k=key(i), shared=new Set();
+    for(const f of incident.get(k)??[])for(const j of faces.get(f))if(key(j)===k)shared.add(j);
+    weldNormals.set(i,[...shared].reduce((n,j)=>n.add(normals[j]),V()).normalize());
+  }
+  return {corridor,rest,normals,weldNormals,origin,seed,neighbors,incident,key,faces};
 }
 
 export function projectContact(graph, posed, target, previousFace=graph.seed.face, anchor=null) {
@@ -102,10 +109,10 @@ export function projectContact(graph, posed, target, previousFace=graph.seed.fac
 // Spread pressure over surface edges; do not use Euclidean distance to jump across folds.
 // The vertex distance from the moving barycentric origin is continuous at welded edges.
 export function contactPatch(graph, contact) {
-  const {rest,normals,key,incident,faces}=graph;
+  const {rest,normals,weldNormals,key,incident,faces}=graph;
   const center=V(), queue=[], best=new Map(), visited=new Set();
   contact.vertices.forEach((i,j)=>center.addScaledVector(rest[i],contact.bary[j]));
-  normal.set(0,0,0);contact.vertices.forEach((i,j)=>normal.addScaledVector(normals[i],contact.bary[j]));
+  normal.set(0,0,0);contact.vertices.forEach((i,j)=>normal.addScaledVector(weldNormals?.get(i)??normals[i],contact.bary[j]));
   normal.normalize();
   tangent.set(1,0,0).addScaledVector(normal,-normal.x);
   if(tangent.lengthSq()<1e-4)tangent.set(0,1,0).addScaledVector(normal,-normal.y);
@@ -115,7 +122,20 @@ export function contactPatch(graph, contact) {
     return Math.hypot(delta.dot(tangent)/ALONG,delta.dot(across)/ACROSS,delta.dot(normal)/ACROSS);
   };
   const offer=(i,d)=>{if(d<1 && d<(best.get(i)??Infinity)){best.set(i,d);queue.push([i,d]);}};
-  for(const i of contact.vertices)offer(i,metric(rest[i],center));
+  // Seed a local face fan using its shared barycentric support. Across an
+  // edge the opposite corner's weight tends to zero: both faces then seed
+  // the same nearby vertices with the same costs. Merely changing the face
+  // number must not create or erase pressure. Searching then stays on the
+  // original connected corridor so points across a fold cannot jump in.
+  const localFaces=new Map();
+  for(const [k,i] of contact.vertices.entries()){
+    const w=contact.bary[k];
+    if(w<=0)continue;
+    for(const f of incident.get(key(i))??[])localFaces.set(f,(localFaces.get(f)??0)+w);
+  }
+  for(const [f,support] of localFaces)for(const i of faces.get(f)){
+    if(normal.dot(weldNormals?.get(i)??normals[i])>.72)offer(i,metric(rest[i],center)+(1-support));
+  }
   while(queue.length){
     queue.sort((a,b)=>b[1]-a[1]);const [i,d]=queue.pop();
     if(visited.has(i))continue;

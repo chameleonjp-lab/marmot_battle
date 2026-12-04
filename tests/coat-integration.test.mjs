@@ -192,6 +192,37 @@ test('a known adjacent seam transports the barycentric contact without moving it
   }
 });
 
+test('pressure stays on the same surface when either side represents the same contact edge',async()=>{
+  const {contactPatch}=await import('../src/view/coat-surface.js');
+  const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);
+  let edges=0;
+  for(const g of coat.graphs)for(const f of g.corridor)for(const next of g.neighbors.get(f.face)??[]){
+    if(next<=f.face)continue;
+    const keys=f.vertices.map(g.key).filter(k=>g.faces.get(next).map(g.key).includes(k));
+    if(keys.length!==2)continue;
+    const [a,b]=f.vertices.filter(i=>keys.includes(g.key(i)));
+    if(g.rest[a].clone().add(g.rest[b]).multiplyScalar(.5).distanceTo(g.origin)>.027*LENGTH)continue;
+    edges++;
+    const read=(face,offset)=>{
+      const vertices=g.faces.get(face);
+      const {indices,weights}=contactPatch(g,{vertices,bary:vertices.map(i=>keys.includes(g.key(i))?(1-offset)/2:offset)});
+      const result=new Map();
+      indices.forEach((i,j)=>{
+        assert.ok(bytes[i*6+1]>0,'wet protected skin');
+        const k=g.key(i);result.set(k,Math.max(result.get(k)??0,weights[j]));
+      });
+      return result;
+    };
+    for(const [offset,limit] of [[0,1e-8],[1e-5,1e-4]]){
+      const a=read(f.face,offset),b=read(next,offset);
+      for(const k of new Set([...a.keys(),...b.keys()]))
+        assert.ok(Math.abs((a.get(k)??0)-(b.get(k)??0))<=limit,'pressure snapped at '+f.face+'/'+next);
+    }
+  }
+  assert.ok(edges>=70);
+});
+
 test('sampled game phases: compare feet/pad slip and tail clearance with the same pose before effects',()=>{
   const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
   const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);coat.quality.level=0;
