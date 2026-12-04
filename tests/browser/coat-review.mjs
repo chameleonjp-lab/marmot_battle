@@ -123,6 +123,30 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     cam.left=-h*arena.w/arena.h/2;cam.right=-cam.left;cam.top=h/2;cam.bottom=-h/2;cam.updateProjectionMatrix();
     arena.renderer.render(arena.scene,cam);
   };
+  window.measureLoadVisibility=()=>{
+    const {renderer,scene,camera,coat}=arena;
+    const canvas=renderer.domElement, target=document.createElement('canvas');
+    target.width=canvas.width;target.height=canvas.height;
+    const ctx=target.getContext('2d',{willReadFrequently:true});
+    const snapshot=()=>{
+      renderer.render(scene,camera);
+      ctx.clearRect(0,0,target.width,target.height);
+      ctx.drawImage(canvas,0,0);
+      return ctx.getImageData(0,0,target.width,target.height).data;
+    };
+    const withCue=snapshot(), saved=coat.actors.map(a=>a.load.value.clone());
+    coat.actors.forEach(a=>a.load.value.set(0,0));
+    const withoutCue=snapshot();
+    for(let i=0;i<saved.length;i++)coat.actors[i].load.value.copy(saved[i]);
+    renderer.render(scene,camera);
+    let visible=0, peak=0;
+    for(let i=0;i<withCue.length;i+=4){
+      const delta=Math.max(...[0,1,2].map(k=>Math.abs(withCue[i+k]-withoutCue[i+k])));
+      if(delta>=10)visible++;
+      peak=Math.max(peak,delta);
+    }
+    return {visible,peak,viewport:[target.width,target.height],load:saved.map(x=>x.toArray())};
+  };
   let clip;
   window.captureDuel=(kind,t,swap,light,continuous=false)=>{
     locked=true;
@@ -224,15 +248,21 @@ try{
       await start(page,'full');
       await freezeBattle(page);
       for(const [kind,mirror,light] of [['grip',false,false],['grip',true,true],['clash',false,true]]){
-        const log=[];
-        for(let t=0;t<=1100;t+=50)log.push(await page.evaluate(([kind,t,mirror,light])=>captureDuel(kind,t,mirror,light,true),[kind,t,mirror,light]));
+        const log=[],visible=[];
+        for(let t=0;t<=1100;t+=50){
+          log.push(await page.evaluate(([kind,t,mirror,light])=>captureDuel(kind,t,mirror,light,true),[kind,t,mirror,light]));
+          if(kind==='grip'&&(t===450||t===1100))visible.push(await page.evaluate(()=>measureLoadVisibility()));
+        }
         const role=mirror?1:0;
         assert.ok(log.some(row=>row.pressure.some(p=>p>.15)), 'played but no render pressure');
         if(kind==='grip'){
           assert.ok(log[2].contacts.includes(role*2+(mirror?0:1)), 'other hand lost grip');
           assert.ok(!log[2].contacts.includes(role*2+(mirror?1:0)), 'released hand still held');
+          assert.ok(visible[0].visible>=12, 'forearm load not visible in normal camera: '+JSON.stringify(visible[0]));
+          assert.ok(visible[1].visible<visible[0].visible*.25,'forearm highlight did not release');
+          assert.equal(visible[0].load[role][mirror?1:0],0,'regrip arm is falsely loaded');
         }else assert.ok(log.some(row=>row.events.filter(e=>e.type==='clash').length===2));
-        rows.push({kind,mirror,light,width,height,log});
+        rows.push({kind,mirror,light,width,height,visible,log});
       }
       await page.screenshot({path:dest+'/combined-'+width+'.png'});
       await page.close();

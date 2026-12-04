@@ -58,8 +58,15 @@ for(let i=0;i<count;i++){
   const length=w.reduce((acc,v,k)=>acc+v*(ranges[k][0]+(ranges[k][1]-ranges[k][0])*wave),0);
   const exposed=protectedIds[i]=protection(i);
   // Two signed components encode the flow's lateral and vertical deflections from rest +X.
-  const lateral=id===5?0:Math.sign(y)*(id===2?.48:.14);
-  const vertical=[-.12,-.9,-.52,-.65,-.75,-.16][id];
+  let lateral=id===5?0:Math.sign(y)*(id===2?.48:.14);
+  let vertical=[-.12,-.9,-.52,-.65,-.75,-.16][id];
+  if(id===0){
+    // Maintain shorter fur near lips; comb the cheek outward and down instead
+    // of applying the same tangential vector across the whole head.
+    const cheek=Math.max(0,1-Math.hypot((x-74)/49,(Math.abs(y)-36)/30,(z-120)/43));
+    lateral+=Math.sign(y)*cheek*.26;
+    vertical-=cheek*.48;
+  }
   coat.set([id,exposed?0:Math.round(length/.012*255),[118,198,142,166,145,180][id],exposed?0:[120,215,172,108,125,208][id],Math.round(127.5+lateral*127.5),Math.round(127.5+vertical*127.5)],i*6);
 }
 const edges=Array.from({length:count},()=>new Set());
@@ -71,6 +78,33 @@ for(let i=0;i<count;i++){
   const rest=welded.get(key)??[];
   for(const k of rest)if((memberships[k]===memberships[i]||[memberships[k],memberships[i]].every(n=>n<3))&&dot(normals[k],normals[i])>.72)connect(k,i);
   rest.push(i);welded.set(key,rest);
+}
+// Fade the coat across its actual connected boundary, including indexed
+// seams, rather than either shaving whole triangles or letting a full-length
+// strand sit right against the edge of a palm, nose, or eye.
+const distanceToMask=new Float64Array(count).fill(Infinity);
+let wavefront=[];
+for(let i=0;i<count;i++)if(protectedIds[i]){
+  distanceToMask[i]=0;
+  wavefront.push(i);
+}
+for(let pass=0;pass<12 && wavefront.length;pass++){
+  const edgeWave=new Set();
+  for(const i of wavefront)for(const next of edges[i]){
+    const d=distanceToMask[i]+distance(points[i],points[next]);
+    if(d>=9 || d>=distanceToMask[next]-1e-8)continue;
+    distanceToMask[next]=d;edgeWave.add(next);
+  }
+  wavefront=[...edgeWave];
+}
+const tapered=[];
+for(let i=0;i<count;i++){
+  if(protectedIds[i]||!Number.isFinite(distanceToMask[i]))continue;
+  const t=distanceToMask[i]/9, ramp=t*t*(3-2*t);
+  const k=i*6;
+  coat[k+1]=Math.max(1,Math.round(coat[k+1]*(.30+.7*ramp)));
+  coat[k+3]=Math.max(1,Math.round(coat[k+3]*(.45+.55*ramp)));
+  tapered.push(i);
 }
 const contacts=[
   ['FL',5184,[7705,7701,7700],[.576112,.049520,.374367]],
@@ -110,4 +144,4 @@ const cards=[];
 for(let row=0;row<128;row++)for(const list of picked)if(list[row])cards.push(list[row][0]);
 writeFileSync(base+'coat-fields.bin',coat);
 writeFileSync(base+'coat-layout.json',JSON.stringify({version:2,sha,count,contacts,cards,protected:Array.from(protectedIds.entries()).filter(([,kind])=>kind)}));
-console.log({sha,count,cards:cards.length,contacts:contacts.map(c=>[c.name,c.indices.length])});
+console.log({sha,count,tapered:tapered.length,cards:cards.length,contacts:contacts.map(c=>[c.name,c.indices.length])});

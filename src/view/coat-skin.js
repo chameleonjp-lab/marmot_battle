@@ -1,0 +1,57 @@
+import {Matrix4} from 'three';
+
+// Reuse the bind-space -> world-space affine coefficients across all CPU queries
+// of this mesh and pose. Rendering still uses Three's normal skinning path.
+export class CoatSkin {
+  constructor(mesh){
+    this.mesh=mesh;
+    this.position=mesh.geometry.attributes.position;
+    this.index=mesh.geometry.attributes.skinIndex;
+    this.weight=mesh.geometry.attributes.skinWeight;
+    this.matrix=new Float64Array(mesh.skeleton.bones.length*12);
+    this.left=new Matrix4();
+    this.right=new Matrix4();
+    this.temp=new Matrix4();
+    this.stamp=-1;
+  }
+  update(stamp){
+    if(this.stamp===stamp)return;
+    this.stamp=stamp;
+    const {mesh,left,right,temp,matrix}=this;
+    left.multiplyMatrices(mesh.matrixWorld,mesh.bindMatrixInverse);
+    for(let i=0;i<mesh.skeleton.bones.length;i++){
+      const bone=mesh.skeleton.bones[i];
+      this.right.multiplyMatrices(mesh.skeleton.boneInverses[i],mesh.bindMatrix);
+      const e=temp.multiplyMatrices(left,bone.matrixWorld).multiply(right).elements;
+      for(let j=0;j<3;j++){
+        const k=i*12+j*4;
+        matrix[k]=e[j]; matrix[k+1]=e[j+4]; matrix[k+2]=e[j+8]; matrix[k+3]=e[j+12];
+      }
+    }
+  }
+  point(i,out,x,y,z,direction=false){
+    const {weight,index,matrix}=this;
+    let ox=0,oy=0,oz=0;
+    for(let j=0;j<4;j++){
+      const w=weight.getComponent(i,j);
+      if(!w)continue;
+      const m=index.getComponent(i,j)*12;
+      ox+=w*(x*matrix[m]+y*matrix[m+1]+z*matrix[m+2]+(direction?0:matrix[m+3]));
+      oy+=w*(x*matrix[m+4]+y*matrix[m+5]+z*matrix[m+6]+(direction?0:matrix[m+7]));
+      oz+=w*(x*matrix[m+8]+y*matrix[m+9]+z*matrix[m+10]+(direction?0:matrix[m+11]));
+    }
+    return out.set(ox,oy,oz);
+  }
+  z(i){
+    const {position,weight,index,matrix}=this;
+    const x=position.getX(i),y=position.getY(i),z=position.getZ(i);
+    let value=0;
+    for(let j=0;j<4;j++){
+      const w=weight.getComponent(i,j);
+      if(!w)continue;
+      const m=index.getComponent(i,j)*12+8;
+      value+=w*(x*matrix[m]+y*matrix[m+1]+z*matrix[m+2]+matrix[m+3]);
+    }
+    return value;
+  }
+}

@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {CoatSkin} from './coat-skin.js';
 import {CoatField, LENGTH} from './coat-field.js';
 import {makeCorridor,projectContact,contactPatch} from './coat-surface.js';
 import {padWorld, pin} from './pose.js';
@@ -44,14 +45,15 @@ export class CoatQuality {
     this.samples=[];this.window=t;
   }
 }
-function coatMaterial(source) {
+function coatMaterial(source, load) {
   const mat=source.clone();
   mat.onBeforeCompile=shader=>{
+    shader.uniforms.pawLoad=load;
     shader.vertexShader=shader.vertexShader
-      .replace('#include <common>','#include <common>\nattribute vec4 coatState; attribute vec3 coatGroom; varying vec4 vCoat; varying vec3 vGroom; varying vec3 vCoatPos;')
-      .replace('#include <begin_vertex>','#include <begin_vertex>\ntransformed -= normal * coatState.x; vCoat = coatState; vGroom=coatGroom; vCoatPos=position;');
+      .replace('#include <common>','#include <common>\nattribute vec4 coatState; attribute vec3 coatGroom; attribute vec2 coatArm; varying vec2 vCoatArm; varying vec4 vCoat; varying vec3 vGroom; varying vec3 vCoatPos;')
+      .replace('#include <begin_vertex>','#include <begin_vertex>\ntransformed -= normal * coatState.x; vCoat = coatState; vGroom=coatGroom; vCoatPos=position; vCoatArm=coatArm;');
     shader.fragmentShader=shader.fragmentShader
-      .replace('#include <common>','#include <common>\nvarying vec4 vCoat; varying vec3 vGroom; varying vec3 vCoatPos;')
+      .replace('#include <common>','#include <common>\nuniform vec2 pawLoad; varying vec2 vCoatArm; varying vec4 vCoat; varying vec3 vGroom; varying vec3 vCoatPos;')
       .replace('#include <color_fragment>',`#include <color_fragment>
       vec2 f=vGroom.xy+vec2(vCoat.z,vCoat.w)*.48;
       float along=dot(vCoatPos, normalize(vec3(1.,f)));
@@ -61,13 +63,19 @@ function coatMaterial(source) {
       // Change directional texture and reflectance where hairs are actually bent,
       // not the entire actor whenever a control is held.
       float laid = smoothstep(.02,.8,vCoat.y);
+      // The loaded paw's arm coat catches light along the existing gesture,
+      // including when the opposite torso occludes the actual contact patch.
+      // This is a groom-only response, not pressure or an x-ray.
+      float strain=clamp(dot(vCoatArm,pawLoad),0.,1.);
+      float comb=cos(along*.98+sin(vCoatPos.z*.19)*.5)*(1.-smoothstep(.35,1.75,fwidth(along)));
       diffuseColor.rgb *= (1. + fibers*(.105+.20*laid)*vGroom.z) * (1.-.48*laid);
+      diffuseColor.rgb *= 1.+strain*(.24 + .18*comb)*smoothstep(0.,.24,vGroom.z);
       `)
       .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
       roughnessFactor=clamp(roughnessFactor+.06*vGroom.z-.16*smoothstep(.03,.8,vCoat.y),.55,1.);
       `);
   };
-  mat.customProgramCacheKey=()=> 'marmot-coat-v1';
+  mat.customProgramCacheKey=()=> 'marmot-coat-v2';
   return mat;
 }
 function cardMaterial(map) {
@@ -87,16 +95,19 @@ const a=V(), b=V(), c=V(), center=V(), edge=V(), n=V(), f=V(), tip=V(), x=V(), l
 export class ActorCoat {
   constructor(rig, data, scene) {
     this.rig=rig;this.data=data;
+    this.skinStamp=0;this.skinSamplers=new Map();
     rig.actor.traverse(o=>{if(o.isSkinnedMesh && o.material?.name==='coat')this.mesh=o;});
     const mesh=this.mesh;
     if(!mesh || mesh.geometry.attributes.position.count!==data.layout.count)throw Error('Unexpected coat geometry');
     mesh.geometry=mesh.geometry.clone();
-    mesh.material=coatMaterial(mesh.material);
+    this.load={value:new T.Vector2()};
+    mesh.material=coatMaterial(mesh.material,this.load);
     const {count,cards}=data.layout;
     this.field=new CoatField(count);
     this.state=new T.BufferAttribute(new Float32Array(count*4),4).setUsage(T.DynamicDrawUsage);
     mesh.geometry.setAttribute('coatState',this.state);
-    const groom=new Float32Array(count*3);
+    const groom=new Float32Array(count*3), arms=new Float32Array(count*2);
+    const sleeve=mesh.skeleton.bones.map(b=>/^(?:A_)?(scapula|upper|forearm|palm)([LR])$/.exec(b.name));
     this.floor=[];this.tailUnderside=[];this.soles=new Map(['FL','FR','HL','HR'].map(n=>[n,[]]));
     rig.actor.traverse(o=>{
       if(!o.isSkinnedMesh)return;
@@ -117,13 +128,22 @@ export class ActorCoat {
     const p=mesh.geometry.attributes.position, normals=mesh.geometry.attributes.normal;
     for(let i=0;i<count;i++){
       const k=i*6,region=data.bytes[k];
+      if(data.bytes[k+3]){
+        const si=mesh.geometry.attributes.skinIndex,sw=mesh.geometry.attributes.skinWeight;
+        for(let j=0;j<4;j++){
+          const hit=sleeve[si.getComponent(i,j)];
+          if(hit)arms[2*i+(hit[2]==='L'?0:1)]+=sw.getComponent(i,j)*({scapula:.8,upper:1,forearm:1,palm:.45})[hit[1]];
+        }
+      }
       groom.set([(data.bytes[k+4]-127.5)/127.5,(data.bytes[k+5]-127.5)/127.5,data.bytes[k+3]/255],i*3);
       if (data.bytes[k+1] && (region>=4 || region===3) && (normals.getZ(i)<-.35) && (region===5 || p.getZ(i)<24))this.floor.push(i);
       if(region===5&&normals.getZ(i)<-.5&&i%5===0)this.tailUnderside.push(i);
     }
     mesh.geometry.setAttribute('coatGroom',new T.BufferAttribute(groom,3));
+    mesh.geometry.setAttribute('coatArm',new T.BufferAttribute(arms,2));
     this.cardVertices=[];
     this.rootCache=Array.from({length:count},()=>null);
+    this.rootStamps=new Uint32Array(count);this.cardStamp=0;
     const g=new T.BufferGeometry();
     this.cardP=new T.BufferAttribute(new Float32Array(cards.length*12),3).setUsage(T.DynamicDrawUsage);
     g.setAttribute('position',this.cardP);
@@ -147,7 +167,7 @@ export class ActorCoat {
     this.previousPelvis=null;this.tail=[V(),V(),V()];
   }
   reset(){
-    this.field.reset();this.state.array.fill(0);this.state.clearUpdateRanges();this.state.needsUpdate=true;
+    this.field.reset();this.load.value.set(0,0);this.state.array.fill(0);this.state.clearUpdateRanges();this.state.needsUpdate=true;
     this.previousPelvis=null;this.tail.forEach(v=>v.set(0,0,0));
   }
   length(i){return this.data.bytes[i*6+1]/255*.012*LENGTH;}
@@ -156,19 +176,21 @@ export class ActorCoat {
     // as the next GPU draw. updateWorldMatrix on the mesh alone does neither.
     this.rig.actor.parent?.updateWorldMatrix(true,false);
     this.rig.actor.updateMatrixWorld(true);
+    this.skinStamp++;
+  }
+  sampler(mesh=this.mesh){
+    if(!this.skinSamplers.has(mesh))this.skinSamplers.set(mesh,new CoatSkin(mesh));
+    const sampler=this.skinSamplers.get(mesh);sampler.update(this.skinStamp);return sampler;
   }
   vertex(i,out,depth=0){
     const {mesh}=this;
     out.fromBufferAttribute(mesh.geometry.attributes.position,i);
     if(depth)out.addScaledVector(local.fromBufferAttribute(mesh.geometry.attributes.normal,i),-depth);
-    mesh.applyBoneTransform(i,out);return out.applyMatrix4(mesh.matrixWorld);
+    return this.sampler().point(i,out,out.x,out.y,out.z);
   }
-  skinNormalZ(i,point){
-    const {mesh}=this;
-    const rest=mesh.geometry.attributes.position, normals=mesh.geometry.attributes.normal;
-    local.fromBufferAttribute(rest,i).add(x.fromBufferAttribute(normals,i));
-    mesh.applyBoneTransform(i,local);local.applyMatrix4(mesh.matrixWorld).sub(point).normalize();
-    return local.z;
+  skinNormalZ(i){
+    local.fromBufferAttribute(this.mesh.geometry.attributes.normal,i);
+    return this.sampler().point(i,local,local.x,local.y,local.z,true).normalize().z;
   }
   surface(cn, deformed=false){
     const vs=cn.vertices;
@@ -194,6 +216,14 @@ export class ActorCoat {
     };
     return [tangent(1),tangent(2)];
   }
+  updateLoad(goal,dt){
+    if(dt<=0)return;
+    for(let i=0;i<2;i++){
+      const old=this.load.value.getComponent(i);
+      const next=goal[i]+(old-goal[i])*2**(-dt/(goal[i]>old?52:92));
+      this.load.value.setComponent(i,next<.005?0:next);
+    }
+  }
   update(t,paws){
     const field=this.field;
     const changed=field.step(t,paws);
@@ -201,11 +231,12 @@ export class ActorCoat {
     if(changed.length===0 && this.lastFloor===t)return;
     const dt=Math.max(0,t-(this.lastFloor??t-1000/120));
     this.lastFloor=t;
+    const attack=2**(-dt/35),release=2**(-dt/110);
     this.floor.forEach((i,k)=>{
       const root=this.vertex(i,a),d=root.z,len=Math.max(.02,this.length(i));
-      const down=d<len ? Math.max(0,-this.skinNormalZ(i,root)) : 0;
+      const down=d<len ? Math.max(0,-this.skinNormalZ(i)) : 0;
       const p=down>.1 ? clamp(1-Math.max(0,d)/(len*down)) : 0;
-      this.floorState[k]=p+(this.floorState[k]-p)*2**(-dt/(p>this.floorState[k]?35:110));
+      this.floorState[k]=p+(this.floorState[k]-p)*(p>this.floorState[k]?attack:release);
     });
     const set=(i,compression)=>{
       const depth=field.depth(i),y=field.slope[i*2],z=field.slope[i*2+1];
@@ -219,9 +250,7 @@ export class ActorCoat {
   soleZ(name){
     let z=Infinity;
     for(const [mesh,i] of this.soles.get(name)){
-      a.fromBufferAttribute(mesh.geometry.attributes.position,i);
-      mesh.applyBoneTransform(i,a);a.applyMatrix4(mesh.matrixWorld);
-      z=Math.min(z,a.z);
+      z=Math.min(z,this.sampler(mesh).z(i));
     }
     return z;
   }
@@ -279,7 +308,8 @@ export class ActorCoat {
     const minTailZ=()=>{
       this.syncSkin();
       let min=Infinity;
-      for(const i of this.tailUnderside)min=Math.min(min,this.vertex(i,a).z);
+      const sampler=this.sampler();
+      for(const i of this.tailUnderside)min=Math.min(min,sampler.z(i));
       return min;
     };
     const floorLimit=Math.min(0,minTailZ());
@@ -306,15 +336,21 @@ export class ActorCoat {
     this.card.visible=limit>0;
     this.card.geometry.setDrawRange(0,limit*6);
     if(!limit)return;
-    const {mesh,data,state,rootCache}=this,used=[];
+    const {data,state,rootCache,rootStamps}=this;
+    const stamp=(++this.cardStamp)>>>0;
+    if(stamp===0){rootStamps.fill(0);this.cardStamp=1;}
+    const current=this.cardStamp>>>0;
     this.syncSkin();
     const normalize=(i)=> (data.bytes[i]-127.5)/127.5;
+    const point=(id,out)=>{
+      if(rootStamps[id]!==current){
+        this.vertex(id,rootCache[id]??=V(),state.getX(id));
+        rootStamps[id]=current;
+      }
+      out.copy(rootCache[id]);
+    };
     for(let i=0;i<limit;i++){
       const {ids:[ia,ib,ic],u0,v0,uu,uv,vv,det}=this.cardVertices[i];
-      const point=(id,out)=>{
-        if(!rootCache[id]){rootCache[id]=this.vertex(id,V(),state.getX(id));used.push(id);}
-        out.copy(rootCache[id]);
-      };
       point(ia,a);point(ib,b);point(ic,c);
       center.copy(a).add(b).add(c).multiplyScalar(1/3);
       n.crossVectors(edge.subVectors(b,a),x.subVectors(c,a)).normalize();
@@ -339,7 +375,6 @@ export class ActorCoat {
         this.cardN.setXYZ(i*4+k,local.x,local.y,local.z);
       }
     }
-    for(const id of used)rootCache[id]=null;
     for(const attr of [this.cardP,this.cardN]){
       attr.clearUpdateRanges();attr.addUpdateRange(0,limit*12);attr.needsUpdate=true;
     }
@@ -357,7 +392,7 @@ export class DuelCoat {
     if(this.mode!==family)this.actors.forEach(a=>{a.previousPelvis=null;});
     this.mode=family;this.last=time;this.t+=dt;
     this.actors.forEach(a=>{a.floorPose(mode);a.setTail(this.t,dt);a.syncSkin();});
-    const targets=[[],[]], links=[];
+    const targets=[[],[]], effort=[[0,0],[0,0]], links=[];
     if(keyed)for(const [role,a] of this.actors.entries()){
       const other=this.actors[1-role];
       for(const [k,cn] of this.contacts.entries()){
@@ -394,11 +429,12 @@ export class DuelCoat {
         }
         const axes=other.slideFrame(contact);
         const pressure=contactPressure(match,role,k);
+        if(paw.mode!=='guard')effort[role][k]=clamp((pressure-.15)/.7);
         targets[1-role].push({...contactPatch(graph,contact),pressure,slide:axes.map(axis=>clamp(torque.dot(axis),-1,1))});
         links.push({role,cn:contact,limb});
       }
     }
-    if(mode!=='paused')this.actors.forEach((a,i)=>a.update(this.t,targets[i]));
+    if(mode!=='paused')this.actors.forEach((a,i)=>{a.update(this.t,targets[i]);a.updateLoad(effort[i],dt);});
     for(let i=0;i<2;i++)for(const name of ['FR','FL'])for(const {role,cn,limb} of links){
       if(cn.name!==name)continue;
       const other=this.actors[1-role];

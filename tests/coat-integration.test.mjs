@@ -277,3 +277,57 @@ test('ground response does not bend a strand merely because its root is near the
   assert.ok(actor.state.getY(choose)>.9);
   actor.vertex=sample;actor.skinNormalZ=src;
 });
+
+test('batched coat sampling matches native Three skinning after two independent poses and translations',async()=>{
+  const {Vector3}=await import('three');
+  const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene), match=new Match();
+  for(const [phase,t,yaw] of [['intro',450,.31],['battle',850,-.24]]){
+    match.advanceTo(t,[]);
+    pose.apply(phase,t,match,0);
+    for(const [role,a] of coat.actors.entries()){
+      a.rig.actor.rotateZ((role?1:-1)*yaw);
+      a.rig.actor.position.add(new Vector3(role*80-30,21,-3));
+      a.syncSkin();
+      a.rig.actor.traverse(mesh=>{
+        if(!mesh.isSkinnedMesh)return;
+        const {position,normal}=mesh.geometry.attributes;
+        for(let i=role;i<position.count;i+=31){
+          const point=new Vector3().fromBufferAttribute(position,i);
+          const native=mesh.applyBoneTransform(i,point.clone()).applyMatrix4(mesh.matrixWorld);
+          assert.ok(a.sampler(mesh).point(i,new Vector3(),point.x,point.y,point.z).distanceTo(native)<2e-5);
+          assert.ok(Math.abs(a.sampler(mesh).z(i)-native.z)<2e-5);
+          if(mesh!==a.mesh)continue;
+          const shifted=point.clone().addScaledVector(new Vector3().fromBufferAttribute(normal,i),-.53);
+          const pressed=mesh.applyBoneTransform(i,shifted).applyMatrix4(mesh.matrixWorld);
+          assert.ok(a.vertex(i,new Vector3(),.53).distanceTo(pressed)<2e-5);
+        }
+      });
+    }
+  }
+});
+
+test('only the actually loaded forearm shows strain; holding, regrip, pause and reset stay independent',()=>{
+  const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);coat.quality.level=0;
+  pose.beforeCoatPin=()=>coat.beforePin();
+  const match=new Match();
+  const protectedIDs=new Set(layout.protected.map(([i])=>i));
+  for(const a of coat.actors){
+    const region=a.mesh.geometry.attributes.coatArm;
+    for(const i of protectedIDs)assert.equal(region.getX(i)+region.getY(i),0);
+    assert.ok(Array.from({length:region.count},(_,i)=>region.getX(i)).some(x=>x>.75));
+    assert.ok(Array.from({length:region.count},(_,i)=>region.getY(i)).some(x=>x>.75));
+  }
+  for(let t=0;t<=450;t+=25){
+    match.advanceTo(t,t===0?[{actor:0,side:1,action:'push',t:0},{actor:0,side:0,action:'regrip',t:0}]:[]);
+    pose.apply('battle',t,match,0);coat.apply('battle',t,match);
+  }
+  const loaded=coat.actors.map(a=>a.load.value.toArray());
+  assert.ok(loaded[0][1]>.6);
+  assert.equal(loaded[0][0]+loaded[1][0]+loaded[1][1],0);
+  pose.apply('paused',450,match,0);coat.apply('paused',450,match);
+  assert.deepEqual(coat.actors.map(a=>a.load.value.toArray()),loaded);
+  coat.reset();
+  assert.deepEqual(coat.actors.map(a=>a.load.value.toArray()),[[0,0],[0,0]]);
+});
