@@ -2,6 +2,7 @@ import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DuelPose } from './duel-pose.js';
 import { meadow } from './meadow.js';
+import { DuelCoat, validCoat } from './coat.js';
 
 const base = './assets/marmot/';
 async function get(file) {
@@ -14,9 +15,15 @@ export function loadAssets() {
   if (!pending)
     pending = (async () => {
       const [model, manifest] = await Promise.all([
-        new GLTFLoader().loadAsync(base + 'marmot-lite.glb'),
+        get('marmot-lite.glb').then((r) => r.arrayBuffer()),
         get('rig.json').then((r) => r.json()),
       ]);
+      const loader = new GLTFLoader();
+      const coatTask = Promise.all([get('coat-layout.json').then(r=>r.json()),get('coat-fields.bin').then(r=>r.arrayBuffer()),globalThis.crypto?.subtle?.digest('SHA-256',model)]).then(([layout,data,hash])=>{
+        const bytes=new Uint8Array(data), sha=hash && Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+        return validCoat(layout,bytes,sha)?{layout,bytes}:null;
+      }).catch(()=>null);
+      const [gltf,coat] = await Promise.all([loader.parseAsync(model,base),coatTask]);
       const clips = {};
       await Promise.all(
         Object.entries({ ...manifest.clips, ...manifest.ground }).map(async ([id, clip]) => {
@@ -35,7 +42,7 @@ export function loadAssets() {
           clips[id] = new Float32Array(raw);
         }),
       );
-      return { template: model.scene, manifest, clips };
+      return { template: gltf.scene, manifest, clips, coat };
     })().catch((e) => {
       pending = null;
       throw e;
@@ -65,9 +72,12 @@ export class Arena {
     this.scene.add(this.pose.group);
     this.rigs = this.pose.rigs;
     this.shadows = meadow(this.scene);
+    this.coat = assets.coat ? new DuelCoat(this.rigs,assets.coat,this.scene) : null;
+    if(this.coat)this.pose.beforeCoatPin=()=>this.coat.beforePin();
   }
   reset() {
     this.pose.reset();
+    this.coat?.reset();
   }
   resize() {
     const w = this.canvas.clientWidth,
@@ -82,6 +92,7 @@ export class Arena {
     this.resize();
     if (!this.w || !this.h) return;
     const { stand, shift } = this.pose.apply(mode, elapsed, match, round);
+    this.coat?.apply(mode,elapsed,match);
     for (const [i, shadow] of this.shadows.entries()) {
       const pos = this.rigs[i].actor.position;
       shadow.position.set(pos.x + shift, pos.y, 0.4);

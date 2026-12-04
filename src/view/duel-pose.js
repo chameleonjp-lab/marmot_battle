@@ -196,6 +196,7 @@ export class DuelPose {
       }
     }
     if (fighting) {
+      this.beforeCoatPin?.();
       // Both upper contacts land on the chest first. Both low contacts then follow the
       // other forearm after its shoulder has moved, including mixed push/brace poses.
       for (const name of ['FR', 'FL', 'FR', 'FL'])
