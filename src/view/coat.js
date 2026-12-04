@@ -1,7 +1,7 @@
 import * as T from 'three';
 import {CoatSkin} from './coat-skin.js';
 import {CoatField, LENGTH} from './coat-field.js';
-import {makeCorridor,projectContact,contactPatch} from './coat-surface.js';
+import {makeCorridor,projectContact,contactPatch,bindSlide} from './coat-surface.js';
 import {padWorld, pin} from './pose.js';
 
 const MODEL='def350995c970fe596bd7bb1a4bfaf16ecfbb41e796e5a62be300c59e93a1a91';
@@ -237,20 +237,6 @@ export class ActorCoat {
     center.copy(a).multiplyScalar(cn.bary[0]).addScaledVector(b,cn.bary[1]).addScaledVector(c,cn.bary[2]);
     if(deformed)center.addScaledVector(n,vs.reduce((s,i,k)=>s+this.length(i)*(1-.6*this.state.getY(i))*cn.bary[k],0));
     return {p:center.clone(),normal:n.clone()};
-  }
-  slideFrame(cn){
-    const [ia,ib,ic]=cn.vertices;
-    // Map posed displacement into a frame with a defined direction in bind space.
-    const p=this.mesh.geometry.attributes.position;
-    const ra=V().fromBufferAttribute(p,ia),rb=V().fromBufferAttribute(p,ib),rc=V().fromBufferAttribute(p,ic);
-    const pa=this.vertex(ia,V()),pb=this.vertex(ib,V()),pc=this.vertex(ic,V());
-    const edges=[[rb.sub(ra),pb.sub(pa)],[rc.sub(ra),pc.sub(pa)]];
-    const tangent=k=>{
-      const dir=V();
-      for(const [rest,posed] of edges)dir.addScaledVector(posed,rest.getComponent(k)/Math.max(rest.lengthSq(),1e-6));
-      return dir.normalize();
-    };
-    return [tangent(1),tangent(2)];
   }
   updateLoad(goal,dt){
     if(dt<=0)return;
@@ -554,10 +540,10 @@ export class DuelCoat {
           this.prior.set(key,{rest:previous.rest,last:relative});
           this.active.set(key,contact);
         }
-        const axes=other.slideFrame(contact);
+        const slide=bindSlide(contact.vertices.map(i=>graph.rest[i]),contact.vertices.map(posed),torque);
         const pressure=contactPressure(match,role,k);
         if(paw.mode!=='guard')effort[role][k]=clamp((pressure-.15)/.7);
-        targets[1-role].push({...contactPatch(graph,contact),pressure,slide:axes.map(axis=>clamp(torque.dot(axis),-1,1))});
+        targets[1-role].push({...contactPatch(graph,contact),pressure,slide:slide.map(axis=>clamp(axis,-1,1))});
         links.push({role,cn:contact,limb});
       }
     }

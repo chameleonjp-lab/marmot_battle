@@ -25,3 +25,25 @@ test('world translation of both bodies is not surface sliding', () => {
   assert.deepEqual(signedSlide([2, 0], [2, 0]), [0, 0]);
   assert.deepEqual(signedSlide([3, -1], [2, 0]), [1, -1]);
 });
+
+// The same curved motion can cross an irregular mesh diagonal. In the flat
+// affine control, changing the triangle cannot rotate the meaning of a slide.
+test('slide transport is invariant across an irregular triangulation', async () => {
+  const {bindSlide}=await import('../src/view/coat-surface.js');
+  const {Vector3,Quaternion}=await import('three');
+  const v=(x,y,z)=>new Vector3(x,y,z);
+  const points=[v(1,0,0),v(1,6,0),v(1,1,4),v(1,-2,3)];
+  for(const sign of [1,-1]){
+    const q=new Quaternion().setFromAxisAngle(v(1,2,3).normalize(),sign*.8);
+    const world=p=>p.clone().multiply(v(1,1.25,.7)).applyQuaternion(q);
+    const delta=v(0,.21,-.37);
+    const velocities=world(delta).addScaledVector(v(1,0,0).applyQuaternion(q),.62);
+    const xyz=[];
+    for(const ids of [[0,1,2],[0,2,3],[3,2,0]]){
+      const rest=ids.map(i=>points[i]), posed=rest.map(p=>world(p).add(v(-30,12,51)));
+      xyz.push(bindSlide(rest,posed,velocities));
+    }
+    for(const [y,z] of xyz){assert.ok(Math.abs(y-delta.y)<1e-12);assert.ok(Math.abs(z-delta.z)<1e-12);}
+    const p=points[0];assert.deepEqual(bindSlide([p,p,p],[p,p,p],velocities),[0,0]);
+  }
+});

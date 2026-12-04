@@ -125,3 +125,16 @@ export function contactPatch(graph, contact) {
   }
   return {indices:[...visited],weights:[...visited].map(i=>(1-best.get(i)**2)**2)};
 }
+
+// Transport a posed tangent displacement into the original surface. Invert
+// the triangle's full metric; treating skew edges as independent projections
+// makes the same movement change direction at the diagonal of a flat patch.
+export function bindSlide(rest, posed, worldStep) {
+  const u=posed[1].clone().sub(posed[0]), v=posed[2].clone().sub(posed[0]);
+  const uu=u.lengthSq(),uv=u.dot(v),vv=v.lengthSq(),det=uu*vv-uv*uv;
+  if(det<=1e-10*Math.max(1,uu*vv))return [0,0];
+  const du=worldStep.dot(u),dv=worldStep.dot(v);
+  const a=(du*vv-dv*uv)/det,b=(dv*uu-du*uv)/det;
+  return [a*(rest[1].y-rest[0].y)+b*(rest[2].y-rest[0].y),
+          a*(rest[1].z-rest[0].z)+b*(rest[2].z-rest[0].z)];
+}
