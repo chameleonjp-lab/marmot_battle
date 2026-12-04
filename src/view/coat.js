@@ -7,6 +7,23 @@ import {padWorld, pin} from './pose.js';
 const MODEL='def350995c970fe596bd7bb1a4bfaf16ecfbb41e796e5a62be300c59e93a1a91';
 const clamp=(n,lo=0,hi=1)=>Math.min(hi,Math.max(lo,n));
 const V=()=>new T.Vector3();
+// Coalesce small clean gaps to trade at most 64 extra bytes per gap
+// for one fewer WebGL bufferSubData call. The CPU array is authoritative.
+const COAT_UPLOAD_GAP=16;
+function compactCoatRanges(ranges){
+  if(ranges.length<2)return;
+  ranges.sort((a,b)=>a.start-b.start);
+  let last=0;
+  for(let i=1;i<ranges.length;i++){
+    const current=ranges[last], next=ranges[i];
+    const end=current.start+current.count;
+    if(next.start<=end+COAT_UPLOAD_GAP)
+      current.count=Math.max(end,next.start+next.count)-current.start;
+    else ranges[++last]=next;
+  }
+  ranges.length=last+1;
+}
+
 export function contactPressure(match,role,k){
   const paw=match.paws[role][k], contact=role===0?k:1-k;
   const impact=match.events.findLast(e=>e.contact===contact && match.now-e.t<90 &&
@@ -167,7 +184,10 @@ export class ActorCoat {
     this.previousPelvis=null;this.tail=[V(),V(),V()];
   }
   reset(){
-    this.field.reset();this.load.value.set(0,0);this.state.array.fill(0);this.state.clearUpdateRanges();this.state.needsUpdate=true;
+    this.field.reset();this.load.value.set(0,0);this.state.array.fill(0);this.state.clearUpdateRanges();
+    // An empty range would mean full upload only until the next update adds
+    // a sparse range. Keep reset pending even when there is no intervening draw.
+    this.state.addUpdateRange(0,this.state.array.length);this.state.needsUpdate=true;
     this.previousPelvis=null;this.tail.forEach(v=>v.set(0,0,0));
   }
   length(i){return this.data.bytes[i*6+1]/255*.012*LENGTH;}
@@ -247,7 +267,10 @@ export class ActorCoat {
     };
     for(const i of changed)set(i,field.compression[i]);
     this.floor.forEach((i,k)=>set(i,Math.max(field.compression[i],this.floorState[k])));
-    if(this.state.updateRanges.length)this.state.needsUpdate=true;
+    if(this.state.updateRanges.length){
+      compactCoatRanges(this.state.updateRanges);
+      this.state.needsUpdate=true;
+    }
   }
   soleZ(name){
     let z=Infinity;

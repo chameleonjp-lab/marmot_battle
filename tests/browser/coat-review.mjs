@@ -164,6 +164,54 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     });
     return {time:2120,rows,quality:arena.coat.quality.level};
   };
+  window.checkCoatUpload=()=>{
+    locked=true;
+    const {renderer,scene,camera,coat}=arena;
+    const gl=renderer.getContext(), a=coat.actors[0];
+    a.mesh.frustumCulled=false;
+    const sub=gl.bufferSubData;
+    let buffer;
+    const original=a.state.array;
+    const uploads=[];
+    gl.bufferSubData=function(target,offset,src,...rest){
+      if(src===original){
+        buffer=gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+        uploads.push({offset,bytes:(rest[1]??src.length)*4});
+      }
+      return sub.call(this,target,offset,src,...rest);
+    };
+    const read=i=>{
+      const scratch=new Float32Array(1),old=gl.getParameter(gl.COPY_READ_BUFFER_BINDING);
+      gl.bindBuffer(gl.COPY_READ_BUFFER,buffer);
+      gl.getBufferSubData(gl.COPY_READ_BUFFER,i*16,scratch);
+      gl.bindBuffer(gl.COPY_READ_BUFFER,old);
+      return scratch[0];
+    };
+    try{
+      const candidates=Array.from({length:a.state.count},(_,i)=>i)
+        .filter(i=>!a.floor.includes(i)&&a.length(i)>0);
+      const nearby=candidates.find(i=>candidates.includes(i+2)), remote=candidates.at(-1);
+      if(!nearby || remote-nearby<100)throw Error('Upload probe found no separated coat vertices');
+      const paw=(i)=>({indices:[i],weights:[1],pressure:.9,slide:[.6,-.7]});
+      a.reset();a.lastFloor=null;a.floorState?.fill(0);
+      a.update(0,[paw(remote)]);
+      renderer.render(scene,camera);
+      if(!buffer)throw Error('Probe buffer not captured');
+      const first=read(remote);
+      a.reset();a.lastFloor=null;a.floorState?.fill(0);
+      a.update(0,[paw(nearby)]);
+      renderer.render(scene,camera);
+      const afterReset=read(remote), newValue=read(nearby), cpu=a.state.getX(nearby);
+      // Two updates before the next actual draw: both changed roots must survive.
+      uploads.length=0;
+      a.update(50,[paw(nearby),paw(nearby+2)]);
+      a.update(51,[paw(nearby),paw(nearby+2)]);
+      renderer.render(scene,camera);
+      const changed=[nearby,nearby+2].map(i=>({cpu:a.state.getX(i),gpu:read(i)}));
+      const covering=uploads.filter(({offset,bytes})=>offset<=nearby*16&&offset+bytes>=(nearby+2)*16+4);
+      return {first,afterReset,newValue,cpu,changed,merged:covering.length===1};
+    }finally{gl.bufferSubData=sub;}
+  };
   let clip;
   window.captureDuel=(kind,t,swap,light,continuous=false)=>{
     locked=true;
@@ -285,6 +333,22 @@ try{
       await page.close();
     }
     await writeFile(dest+'/combined.json',JSON.stringify({revision,rows},null,2));
+  }else if(mode==='upload'){
+    const rows=[];
+    for(const [width,height] of [[402,700],[700,402]]){
+      const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
+      await start(page,'full');await freezeBattle(page);
+      rows.push({width,height,...await page.evaluate(()=>checkCoatUpload())});
+      await page.close();
+    }
+    await writeFile(dest+'/coat-upload.json',JSON.stringify({revision,rows},null,2));
+    for(const r of rows){
+      assert.ok(r.first>0,'probe did not draw old pressure');
+      assert.equal(r.afterReset,0,'old pressure remained in the actual WebGL buffer after reset');
+      assert.equal(r.newValue,r.cpu);
+      assert.ok(r.cpu>0 && r.merged && r.changed.every(({cpu,gpu})=>cpu>0&&cpu===gpu),
+        'adjacent updates not merged or not applied: '+JSON.stringify(r));
+    }
   }else if(mode==='floor'){
     const rows=[];
     for(const [width,height] of [[402,700],[700,402]]){

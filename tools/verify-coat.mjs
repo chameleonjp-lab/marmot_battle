@@ -16,7 +16,7 @@ if(!identical){
 rows.push({label:'reproduce coat maps',exit:0,error:null});
 for(const [label,args] of [
   ['test',['npm','test']],['build',['npm','run','build']],['match',['npm','run','test:browser']],
-  ['coverage',['node','tests/browser/coat-review.mjs','verify']],['ground',['node','tests/browser/coat-review.mjs','floor']],['restore',['node','tests/browser/coat-review.mjs','restore']],
+  ['coverage',['node','tests/browser/coat-review.mjs','verify']],['ground',['node','tests/browser/coat-review.mjs','floor']],['upload',['node','tests/browser/coat-review.mjs','upload']],['restore',['node','tests/browser/coat-review.mjs','restore']],
 ]){
   const [command,...params]=args;
   const r=spawnSync(command,params,{stdio:'inherit',env:{...process.env,COAT_EVIDENCE:dest,COAT_REVISION:sha}});
