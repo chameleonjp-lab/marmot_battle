@@ -1,7 +1,7 @@
 import * as T from 'three';
 import {CoatSkin} from './coat-skin.js';
 import {CoatField, LENGTH} from './coat-field.js';
-import {makeCorridor,projectContact,contactPatch,bindSlide} from './coat-surface.js';
+import {makeCorridor,projectContact,contactPatch,trackedSlide} from './coat-surface.js';
 import {padWorld, pin} from './pose.js';
 
 const MODEL='def350995c970fe596bd7bb1a4bfaf16ecfbb41e796e5a62be300c59e93a1a91';
@@ -591,14 +591,12 @@ export class DuelCoat {
         const projected=projectContact(graph,posed,goal,this.active.get(key)?.face,surface.p);
         const contact=mode==='paused'?(this.active.get(key)??cn):projected;
         const travel=relative.clone().sub(previous.last);
-        const torque=travel.clone().transformDirection(other.rig.actor.matrixWorld)
-          .multiplyScalar(travel.length()*Math.min(3,16/Math.max(1,dt)));
-        torque.addScaledVector(surface.normal,-torque.dot(surface.normal));
         if(mode!=='paused'&&(dt>0||!this.prior.has(key))) {
           this.prior.set(key,{rest:previous.rest,last:relative});
           this.active.set(key,contact);
         }
-        const slide=bindSlide(contact.vertices.map(i=>graph.rest[i]),contact.vertices.map(posed),torque);
+        const slide=trackedSlide(contact.vertices.map(i=>graph.rest[i]),contact.vertices.map(posed),
+          travel,other.rig.actor.matrixWorld,dt);
         const pressure=contactPressure(match,role,k);
         if(paw.mode!=='guard')effort[role][k]=clamp((pressure-.15)/.7);
         if(pressure>0)targets[1-role].push({...contactPatch(graph,contact),pressure,slide:slide.map(axis=>clamp(axis,-1,1))});

@@ -65,6 +65,45 @@ export function makeCorridor(mesh, bytes, seed) {
   return {corridor,rest,normals,weldNormals,origin,seed,neighbors,incident,key,faces,patchTopology};
 }
 
+const reach=(.027*LENGTH)**2;
+const reachNormal=V(), diskCenter=V(), radial=V(), segment=V(), fromCenter=V(), candidate=V();
+// Find the nearest point in the intersection of the triangle and the allowed
+// sphere. Rejecting the unrestricted closest point loses the part of a face
+// still inside reach and can snap a held paw backwards at the reach limit.
+function clipToReach(tri, target, anchor, out) {
+  tri.getNormal(reachNormal);
+  if(!reachNormal.lengthSq())return false;
+  const height=diskCenter.subVectors(anchor,tri.a).dot(reachNormal);
+  const diskSq=reach-height*height;
+  if(diskSq<0)return false;
+  diskCenter.copy(anchor).addScaledVector(reachNormal,-height);
+  radial.subVectors(target,diskCenter);
+  radial.addScaledVector(reachNormal,-radial.dot(reachNormal));
+  let best=Infinity;
+  const consider=p=>{
+    const d=p.distanceToSquared(target);
+    if(d<best){best=d;out.copy(p);}
+  };
+  if(radial.lengthSq()>0||diskSq===0){
+    candidate.copy(diskCenter).add(radial.setLength(Math.sqrt(diskSq)));
+    if(tri.containsPoint(candidate))consider(candidate);
+  }
+  for(const [a,b] of [[tri.a,tri.b],[tri.b,tri.c],[tri.c,tri.a]]){
+    segment.subVectors(b,a);
+    const lengthSq=segment.lengthSq();
+    if(!lengthSq)continue;
+    fromCenter.subVectors(a,anchor);
+    const mid=-fromCenter.dot(segment)/lengthSq;
+    const remaining=reach-fromCenter.addScaledVector(segment,mid).lengthSq();
+    if(remaining<0)continue;
+    const r=Math.sqrt(remaining/lengthSq),lo=Math.max(0,mid-r),hi=Math.min(1,mid+r);
+    if(lo>hi)continue;
+    const f=candidate.subVectors(target,a).dot(segment)/lengthSq;
+    consider(candidate.copy(a).addScaledVector(segment,Math.max(lo,Math.min(hi,f))));
+  }
+  return Number.isFinite(best);
+}
+
 export function projectContact(graph, posed, target, previousFace=graph.seed.face, anchor=null) {
   // Follow the connected strip across several triangles when one slow frame
   // spans more than a single edge. Never choose a geometrically close face
@@ -77,15 +116,17 @@ export function projectContact(graph, posed, target, previousFace=graph.seed.fac
     if(!vertices)return null;
     triangle.set(...vertices.map(posed));
     triangle.closestPointToPoint(target,point);
-    const candidate=triangle.getBarycoord(point,bary)?{
-      name:graph.seed.name,face:id,vertices,bary:bary.toArray(),
-      dist:point.distanceToSquared(target),allowed:!anchor||point.distanceToSquared(anchor)<=(.027*LENGTH)**2,
+    const dist=point.distanceToSquared(target);
+    const allowed=!anchor||point.distanceToSquared(anchor)<=reach||clipToReach(triangle,target,anchor,point);
+    const snapped=allowed&&triangle.getBarycoord(point,bary)?{
+      name:graph.seed.name,face:id,vertices,bary:bary.toArray(),boundedDist:point.distanceToSquared(target),
     }:null;
-    cache.set(id,candidate);
-    return candidate;
+    const evaluated={face:id,dist,snapped};
+    cache.set(id,evaluated);
+    return evaluated;
   };
   let result=evaluate(face);
-  let best=result?.allowed?result:null;
+  let best=result?.snapped;
   const visited=new Set([face]);
   for(let hops=0;hops<6;hops++){
     // A two-edge lookahead crosses a tie at a shared corner without hopping
@@ -96,13 +137,13 @@ export function projectContact(graph, posed, target, previousFace=graph.seed.fac
       if(visited.has(id))continue;
       const q=evaluate(id);
       if(!q)continue;
-      if(q.allowed&&(!best||q.dist+1e-6<best.dist))best=q;
+      if(q.snapped&&(!best||q.snapped.boundedDist+1e-6<best.boundedDist))best=q.snapped;
       if(result&&q.dist+1e-6>=result.dist){
         if(q.dist>result.dist+1e-6)continue;
         for(const vertexNeighbor of graph.neighbors.get(id)??[]){
           if(visited.has(vertexNeighbor))continue;
           const beyond=evaluate(vertexNeighbor);
-          if(beyond?.allowed&&(!best||beyond.dist+1e-6<best.dist))best=beyond;
+          if(beyond?.snapped&&(!best||beyond.snapped.boundedDist+1e-6<best.boundedDist))best=beyond.snapped;
           if(!beyond||beyond.dist+1e-6>=result.dist)continue;
           if(!next||beyond.dist<next.score)next={q,score:beyond.dist};
         }
@@ -111,10 +152,10 @@ export function projectContact(graph, posed, target, previousFace=graph.seed.fac
     if(!next)break;
     result=next.q;face=result.face;visited.add(face);
     // The closest point is interior, so no shared edge still needs walking.
-    if(result.allowed&&result.dist<=1e-9)break;
+    if(result.snapped?.boundedDist<=1e-9)break;
   }
   if(!best)return graph.seed;
-  const {dist,allowed,...contact}=best;
+  const {boundedDist,...contact}=best;
   return contact;
 }
 
@@ -171,4 +212,14 @@ export function bindSlide(rest, posed, worldStep) {
   const a=(du*vv-dv*uv)/det,b=(dv*uu-du*uv)/det;
   return [a*(rest[1].y-rest[0].y)+b*(rest[2].y-rest[0].y),
           a*(rest[1].z-rest[0].z)+b*(rest[2].z-rest[0].z)];
+}
+
+
+// Resolve slide in the followed face, not in the neutral seed's plane.
+// Removing a component along the seed normal first would introduce false
+// shear for a paw approaching a differently oriented, adjacent triangle.
+export function trackedSlide(rest, posed, localTravel, receiverMatrix, dt) {
+  const worldTravel=localTravel.clone().transformDirection(receiverMatrix)
+    .multiplyScalar(localTravel.length()*Math.min(3,16/Math.max(1,dt)));
+  return bindSlide(rest,posed,worldTravel);
 }

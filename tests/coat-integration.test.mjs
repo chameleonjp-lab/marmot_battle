@@ -947,3 +947,47 @@ test('recovering paw lookup preserves legacy motion at overlapping inputs and cu
   for(const row of m.paws)for(const p of row)Object.assign(p,{mode:'recover',since:500,due:1150});
   for(const t of [500,919,920,921]){m.now=t;assertMotions();}
 });
+
+test('both actual skinned contact corridors obey the travel limit in mirrored animation',async()=>{
+  const {projectContact,contactPatch}=await import('../src/view/coat-surface.js');
+  const pose=new DuelPose({template,manifest,clips}),scene=new Scene();
+  scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene),m=new Match();
+  pose.beforeCoatPin=()=>coat.beforePin();
+  let clamped=0, checks=0;
+  const R=.027*LENGTH;
+  for(const t of [0,80,180,260,480,600,900]){
+    m.advanceTo(t,t?[]:[
+      {actor:0,side:0,action:'push',t:0},{actor:0,side:1,action:'regrip',t:0},
+      {actor:1,side:0,action:'regrip',t:0},{actor:1,side:1,action:'push',t:0}
+    ]);
+    pose.apply('battle',t,m,0);coat.apply('battle',t,m);
+    for(const actor of coat.actors)for(const graph of coat.graphs){
+      const points=new Map();
+      const vertex=i=>points.get(i)??points.set(i,actor.vertex(i,new Vector3())).get(i);
+      const point=c=>c.vertices.reduce((p,i,k)=>p.addScaledVector(vertex(i),c.bary[k]),new Vector3());
+      const anchor=point(graph.seed);
+      const normal=vertex(graph.seed.vertices[1]).clone().sub(vertex(graph.seed.vertices[0]))
+        .cross(vertex(graph.seed.vertices[2]).clone().sub(vertex(graph.seed.vertices[0]))).normalize();
+      const across=new Vector3().crossVectors(normal,new Vector3(0,0,1)).normalize();
+      const up=new Vector3().crossVectors(normal,across).normalize();
+      for(let j=0;j<12;j++){
+        const angle=j*Math.PI/6, dir=across.clone().multiplyScalar(Math.cos(angle)).addScaledVector(up,Math.sin(angle));
+        let face=graph.seed.face;
+        for(const d of [.94,1.02,1.08,1.22]){
+          const target=anchor.clone().addScaledVector(dir,R*d);
+          const next=projectContact(graph,vertex,target,face,anchor);
+          face=next.face;
+          const reached=point(next).distanceTo(anchor);
+          assert.ok(reached<=R+1e-8,'sample exceeded travel limit');
+          assert.ok(contactPatch(graph,next).indices.every(i=>bytes[i*6+1]>0),'pressure on excluded skin');
+          if(Math.abs(reached-R)<1e-8)clamped++;
+          checks++;
+        }
+      }
+    }
+  }
+  assert.equal(checks,1344);
+  assert.ok(clamped>=24,'animated fixture did not exercise reach clipping');
+  console.log('Reach limit controls',JSON.stringify({checks,clamped}));
+});
