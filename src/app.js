@@ -39,6 +39,16 @@ let origin = performance.now(),
 let suspendedScene = null;
 let sceneFailure = false,
   contextLost = false;
+const prepareWakeups=new Set();
+function wakePrepare(){
+  for(const wake of prepareWakeups)wake();
+  prepareWakeups.clear();
+}
+function nextPreparation(){
+  generation++;
+  wakePrepare(); // Abandon old waits when Home, Retry, or a new Start wins.
+  return generation;
+}
 function change(modeName) {
   lastDraw = -Infinity;
   mode = modeName;
@@ -173,7 +183,7 @@ function present() {
 function homeScreen() {
   suspendedScene = null;
   bound.clear();
-  generation++;
+  nextPreparation();
   raw = [];
   ids.clear();
   held.clear();
@@ -186,7 +196,12 @@ function homeScreen() {
 async function prepare(ticket) {
   const assets = await loadAssets();
   if (ticket !== generation) return false;
-  if (contextLost) throw Error('Context unavailable');
+  // A context lost during loading is recoverable; don't convert a valid
+  // asset load into an error or start a stale match after the owner leaves.
+  while(contextLost){
+    await new Promise(wake=>prepareWakeups.add(wake));
+    if(ticket!==generation)return false;
+  }
   arena ??= new Arena($('animals'), assets);
   sceneFailure = false;
   return true;
@@ -202,7 +217,7 @@ function preloadHome() {
   });
 }
 async function start() {
-  const ticket = ++generation;
+  const ticket = nextPreparation();
   change('loading');
   audio.unlock();
   audio.stop();
@@ -395,6 +410,7 @@ $('animals').addEventListener('webglcontextlost', (e) => {
 $('animals').addEventListener('webglcontextrestored', () => {
   contextLost = false;
   syncRenderClock();
+  wakePrepare();
 });
 $('start').onclick = start;
 $('help').onclick = () => change('help');

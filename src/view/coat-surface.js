@@ -159,11 +159,66 @@ export function projectContact(graph, posed, target, previousFace=graph.seed.fac
   return contact;
 }
 
+// Small connected searches reuse the authored ordering at ties. The old
+// stable descending sort, then pop, always visited the newer equal-cost
+// entry first. Do not change that order at welded faces.
+class SurfaceQueue {
+  constructor(){
+    this.ids=new Uint32Array(64);this.costs=new Float64Array(64);this.order=new Uint32Array(64);
+    this.clear();
+  }
+  clear(){this.length=0;this.sequence=0;}
+  grow(){
+    const n=this.ids.length*2;
+    for(const key of ['ids','costs','order']){
+      const old=this[key];const grown=new old.constructor(n);
+      grown.set(old);this[key]=grown;
+    }
+  }
+  before(d,order,k){
+    return d<this.costs[k]||(d===this.costs[k]&&order>this.order[k]);
+  }
+  copy(to,from){
+    this.ids[to]=this.ids[from];this.costs[to]=this.costs[from];this.order[to]=this.order[from];
+  }
+  set(k,id,d,order){this.ids[k]=id;this.costs[k]=d;this.order[k]=order;}
+  push(id,d){
+    if(this.length===this.ids.length)this.grow();
+    const order=this.sequence++;
+    let k=this.length++;
+    while(k>0){
+      const parent=(k-1)>>1;
+      if(!this.before(d,order,parent))break;
+      this.copy(k,parent);k=parent;
+    }
+    this.set(k,id,d,order);
+  }
+  pop(){
+    const first=this.ids[0];
+    this.distance=this.costs[0];
+    const last=--this.length;
+    if(!last)return first;
+    const id=this.ids[last], d=this.costs[last], order=this.order[last];
+    let k=0;
+    while(k*2+1<last){
+      let child=k*2+1;
+      const right=child+1;
+      if(right<last&&this.before(this.costs[right],this.order[right],child))child=right;
+      if(!this.before(this.costs[child],this.order[child],last))break;
+      this.copy(k,child);k=child;
+    }
+    this.set(k,id,d,order);
+    return first;
+  }
+}
+// contactPatch is synchronous and already shares scratch vector storage.
+const patchQueue=new SurfaceQueue();
 // Spread pressure over surface edges; do not use Euclidean distance to jump across folds.
 // The vertex distance from the moving barycentric origin is continuous at welded edges.
 export function contactPatch(graph, contact) {
   const {rest,normals,weldNormals,key,incident,faces,patchTopology}=graph;
-  const center=V(), queue=[], best=new Map(), visited=new Set();
+  const center=V(), queue=patchQueue, best=new Map(), visited=new Set();
+  queue.clear();
   contact.vertices.forEach((i,j)=>center.addScaledVector(rest[i],contact.bary[j]));
   normal.set(0,0,0);contact.vertices.forEach((i,j)=>normal.addScaledVector(weldNormals?.get(i)??normals[i],contact.bary[j]));
   normal.normalize();
@@ -174,7 +229,7 @@ export function contactPatch(graph, contact) {
     delta.subVectors(a,b);
     return Math.hypot(delta.dot(tangent)/ALONG,delta.dot(across)/ACROSS,delta.dot(normal)/ACROSS);
   };
-  const offer=(i,d)=>{if(d<1 && d<(best.get(i)??Infinity)){best.set(i,d);queue.push([i,d]);}};
+  const offer=(i,d)=>{if(d<1 && d<(best.get(i)??Infinity)){best.set(i,d);queue.push(i,d);}};
   // Seed a local face fan using its shared barycentric support. Across an
   // edge the opposite corner's weight tends to zero: both faces then seed
   // the same nearby vertices with the same costs. Merely changing the face
@@ -190,7 +245,7 @@ export function contactPatch(graph, contact) {
     if(normal.dot(weldNormals?.get(i)??normals[i])>.72)offer(i,metric(rest[i],center)+(1-support));
   }
   while(queue.length){
-    queue.sort((a,b)=>b[1]-a[1]);const [i,d]=queue.pop();
+    const i=queue.pop(),d=queue.distance;
     if(visited.has(i))continue;
     visited.add(i);
     const edges=patchTopology?.get(i)?.edges;

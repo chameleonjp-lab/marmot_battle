@@ -636,6 +636,52 @@ try{
     assert.equal((await page.evaluate(()=>coatStats())).active,true);
     await page.screenshot({path:dest+'/context-restored-landscape.png'});
     await page.close();
+  }else if(mode==='start-restore'){
+    const rows=[];
+    for(const [width,height] of [[402,700],[700,402]])for(const cancelled of [false,true]){
+      const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
+      await start(page,'full');
+      await page.evaluate(async()=>{
+        const c=document.querySelector('#animals'), gl=c.getContext('webgl2');
+        const ext=gl?.getExtension('WEBGL_lose_context');
+        if(!ext)throw Error('WEBGL_lose_context unavailable');
+        window.finishStartRestore=()=>new Promise((ok,reject)=>{
+          const timeout=setTimeout(()=>reject(Error('no WebGL restore event')),6000);
+          c.addEventListener('webglcontextrestored',()=>{clearTimeout(timeout);ok();},{once:true});
+          ext.restoreContext();
+        });
+        await new Promise(ok=>{
+          c.addEventListener('webglcontextlost',ok,{once:true});
+          ext.loseContext();
+        });
+      });
+      await page.locator('#start').dispatchEvent('click');
+      const pre=await page.evaluate(async()=>{
+        await new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok)));
+        return document.querySelector('#game').dataset.mode;
+      });
+      assert.equal(pre,'loading','a recoverable graphics loss became an error before restore');
+      if(cancelled)await page.getByRole('button',{name:'ホーム',exact:true}).dispatchEvent('click');
+      await page.evaluate(()=>finishStartRestore());
+      const expected=cancelled?'home':'intro';
+      await page.waitForSelector('#game[data-mode='+expected+']');
+      if(cancelled){
+        // The original start must stay cancelled after context restoration.
+        // The same screen can accept a new start normally.
+        await page.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));
+        assert.equal(await page.locator('#game').getAttribute('data-mode'),'home');
+        await page.locator('#start').dispatchEvent('click');
+      }
+      await page.waitForSelector('#game[data-mode=intro]');
+      await page.getByRole('button',{name:'導入を飛ばす'}).dispatchEvent('click');
+      await page.waitForSelector('#game[data-mode=battle]');
+      assert.equal((await page.evaluate(()=>coatStats())).active,true);
+      assert.ok(await page.evaluate(()=>!document.querySelector('#animals').getContext('webgl2').isContextLost()));
+      rows.push({width,height,cancelled,pre,expected,end:'battle'});
+      await page.screenshot({path:dest+'/start-restored-'+width+'-'+(+cancelled)+'.png'});
+      await page.close();
+    }
+    await writeFile(dest+'/start-restore.json',JSON.stringify({revision,rows},null,2));
   }else if(mode==='guard-restore'){
     const rows=[];
     for(const [width,height,cause] of [[402,700,'context'],[700,402,'context'],[402,700,'hidden'],[700,402,'hidden']]){

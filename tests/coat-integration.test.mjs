@@ -1031,6 +1031,7 @@ test('cached pressure topology exactly preserves ordered indices and weights at 
   const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);
   const points=[[1,0,0],[0,1,0],[0,0,1],[.5,.5,0],[0,.5,.5],[.5,0,.5],[1/3,1/3,1/3],[.10,.37,.53]];
   let compared=0;
+  const ordered=createHash('sha256');
   for(const [k,g] of coat.graphs.entries()){
     const uncached={...g,patchTopology:null};
     assert.ok(g.patchTopology.size>0);
@@ -1039,10 +1040,14 @@ test('cached pressure topology exactly preserves ordered indices and weights at 
       const expected=contactPatch(uncached,contact),actual=contactPatch(g,contact);
       assert.deepEqual(actual,expected,JSON.stringify({k,face,bary}));
       assert.ok(actual.indices.every(i=>bytes[i*6+1]>0));
+      ordered.update(JSON.stringify([face,bary,actual.indices,actual.weights.map(x=>Math.round(x*1e9))])+'\n');
       compared++;
     }
   }
-  assert.ok(compared>100);
+  assert.equal(compared,4064);
+  // Ordered outputs of the original stable-sort/pop queue on this pinned
+  // authored model. A cost-tie change can otherwise move the contact field.
+  assert.equal(ordered.digest('hex'),'f3f64997bbb19c46dd29cad4ccb928e5970b247dab4476be3314e4e971a2c9ff');
   console.log({compared});
 });
 
