@@ -6,7 +6,7 @@ import {gunzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
 import {Scene,Vector3} from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {DuelPose} from '../src/view/duel-pose.js';
+import {DuelPose,unopposedGuardRelease,releaseRetreat} from '../src/view/duel-pose.js';
 import {DuelCoat,validCoat,CoatQuality,layFloorTip} from '../src/view/coat.js';
 import {LENGTH,MAX_DEPTH} from '../src/view/coat-field.js';
 import {Match} from '../src/battle/match.js';
@@ -1115,7 +1115,7 @@ test('receiver response follows only the loaded paw and stops on pause or rematc
   }
 });
 
-test('a successful single-side counter curls only the releasing digits without moving either pad',()=>{
+test('a successful single-side counter curls and clears only the released palm after the impact',()=>{
   for(const defender of [0,1])for(const side of [0,1]){
     const a=new DuelPose({template,manifest,clips}), b=new DuelPose({template,manifest,clips});
     b.showReleaseGesture=()=>{};
@@ -1125,13 +1125,19 @@ test('a successful single-side counter curls only the releasing digits without m
       {t:50,actor:attacker,side:1-k,action:'push'}]);
     commands.push({t:650,actor:defender,side,action:'up'});
     const selected=side===0?'FL':'FR',other=side===0?'FR':'FL';
-    let checked=0,prev=-1;
-    for(let t=0;t<=1050;t+=10){
+    let checked=0,prev=-1,furthest=0;
+    for(let t=0;t<=1100;t+=10){
       m.advanceTo(t,commands.filter(x=>x.t>prev&&x.t<=t));prev=t;
       a.apply('battle',t,m,0);b.apply('battle',t,m,0);
       for(const role of [0,1])for(const key of ['FL','FR']){
         const limbA=a.rigs[role].limbs[key],limbB=b.rigs[role].limbs[key];
-        assert.ok(padWorld(limbA).distanceTo(padWorld(limbB))<1e-6); // no mechanical changes
+        const distance=padWorld(limbA).distanceTo(padWorld(limbB));
+        const retreating=role===defender&&key===selected&&t>740&&t<1050;
+        if(retreating)furthest=Math.max(furthest,distance);
+        else if(t>740&&t<1050){
+          const gap=padWorld(limbA).distanceTo(patchWorld(a.rigs[1-role],key));
+          assert.ok(gap<=LENGTH*.008,JSON.stringify({defender,side,role,key,t,gap}));
+        }else assert.ok(distance<1e-6,JSON.stringify({defender,side,role,key,t,distance}));
         const aa=a.rigs[role].byName[key+'digit2a'].quaternion.toArray();
         const bb=b.rigs[role].byName[key+'digit2a'].quaternion.toArray();
         if(role===defender&&key===selected&&t>650&&t<930){
@@ -1141,5 +1147,63 @@ test('a successful single-side counter curls only the releasing digits without m
       if(t===790){assert.equal(m.paws[defender][side].mode,'recover');assert.equal(m.paws[defender][1-side].mode,'return');}
     }
     assert.equal(checked,27);
+    assert.ok(furthest>LENGTH*.025,JSON.stringify({defender,side,furthest}));
+  }
+});
+
+
+test('guard release or timeout relaxes one palm while the other tracks its contact',()=>{
+  for(const role of [0,1])for(const side of [0,1])for(const explicit of [true,false]){
+    const m=new Match(), a=new DuelPose({template,manifest,clips}), b=new DuelPose({template,manifest,clips});
+    b.showReleaseGesture=()=>{};
+    const scene=new Scene();scene.add(a.group,b.group);
+    const leave=explicit?230:900;
+    const input=[{actor:role,side,action:'guard',t:0},
+      {actor:role,side:1-side,action:'guard',t:200}];
+    if(explicit)input.push({actor:role,side,action:'up',t:leave});
+    const chosen=side===0?'FL':'FR',other=side===0?'FR':'FL';
+    let last=-1;
+    for(const t of [0,200,leave,leave+25,leave+155,leave+310]){
+      m.advanceTo(t,input.filter(command=>command.t>last&&command.t<=t));last=t;
+      a.apply('battle',t,m,0);b.apply('battle',t,m,0);
+      const dp=(r,key)=>padWorld(a.rigs[r].limbs[key]).distanceTo(padWorld(b.rigs[r].limbs[key]));
+      const active=t>=leave&&t<leave+310;
+      assert.equal(unopposedGuardRelease(m,role,side),active);
+      // In the timeout trial the other guard also expires at 1100 ms, after
+      // the first paw's main release. It must not be tied to the selected paw.
+      const gap=(r,key)=>padWorld(a.rigs[r].limbs[key]).distanceTo(patchWorld(a.rigs[1-r],key));
+      if(t<1100)assert.ok(gap(role,other)<=LENGTH*.008);
+      for(const name of ['FL','FR'])assert.ok(gap(1-role,name)<=LENGTH*.008);
+      if(t<=leave)for(const r of [0,1])for(const name of ['FL','FR'])assert.ok(dp(r,name)<1e-6);
+      if(t===leave+155)assert.ok(dp(role,chosen)>LENGTH*.02);
+      if(t>=leave+310){
+        assert.ok(gap(role,chosen)<=LENGTH*.008);
+        // The later guard may itself time out; only matches with neither
+        // withdrawal active return byte-for-byte to the prior pose here.
+        if(explicit)assert.ok(dp(role,chosen)<1e-6);
+      }
+    }
+    assert.equal(m.events.filter(e=>e.type==='counter'||e.type==='hit').length,0);
+    assert.equal(m.position,0);
+  }
+  assert.ok(releaseRetreat(90,90)<1e-12&&releaseRetreat(400,90)<1e-12);
+});
+
+test('a fresh hit or clash takes precedence over an expired guard history',()=>{
+  for(const role of [0,1])for(const side of [0,1]){
+    const hit=new Match();
+    hit.advanceTo(550,[{actor:role,side,action:'guard',t:0},
+      {actor:role,side,action:'up',t:80},
+      {actor:1-role,side:1-side,action:'push',t:50}]);
+    assert.equal(hit.paws[role][side].since,550);
+    assert.equal(hit.events.at(-1).type,'hit');
+    assert.equal(unopposedGuardRelease(hit,role,side),false);
+    const clash=new Match();
+    clash.advanceTo(1300,[{actor:role,side,action:'guard',t:0},
+      {actor:role,side,action:'up',t:100},
+      {actor:1-role,side:1-side,action:'push',t:800},
+      {actor:role,side,action:'push',t:800}]);
+    assert.equal(clash.events.at(-1).type,'clash');
+    assert.equal(unopposedGuardRelease(clash,role,side),false);
   }
 });

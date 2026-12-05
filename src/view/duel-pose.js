@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {GUARD} from '../battle/contact.js';
 import {contactPressure} from './coat.js';
 import {
   makeActor,
@@ -18,6 +19,8 @@ const ease = (n) => {
 const names = ['FL', 'FR', 'HL', 'HR'];
 const muzzle = new T.Vector3();
 const foreNames = ['FL', 'FR'];
+const COUNTER_IMPACT_MS = 90;
+const RELEASE_ARC_MS = 310;
 const REJOIN_MS = 1250;
 const REJOIN_IN_MS = 360;
 const REJOIN_OUT_MS = 290;
@@ -50,8 +53,32 @@ export function recentPawEvents(match,t){
   }
   return found;
 }
+// Identify a genuine relaxation from existing game events, not a screenshot
+// or previously rendered frame. An opponent's hit or a clash owns its clip.
+export function unopposedGuardRelease(match,role,side){
+  const paw=match.paws[role][side], lane=role===0?side:1-side;
+  if(paw.mode!=='recover'||match.now-paw.since>=RELEASE_ARC_MS)return false;
+  for(let i=match.events.length-1;i>=0;i--){
+    const e=match.events[i];
+    if(paw.since-e.t>GUARD)break;
+    if(e.contact!==lane||e.t>paw.since)continue;
+    if(['counter','block','hit','clash'].includes(e.type))return false;
+    if(e.actor===role){
+      if(e.type==='guard')return true;
+      if(e.type==='push'||e.type==='regrip')return false;
+    }
+  }
+  return false;
+}
 const start=new T.Vector3(),middle=new T.Vector3(),axis=new T.Vector3(),palmSide=new T.Vector3(),up=new T.Vector3();
 const parent=new T.Quaternion(),bend=new T.Quaternion();
+const retreatTarget=new T.Vector3(), retreatAxis=new T.Vector3(), retreatOrigin=new T.Vector3();
+export function releaseRetreat(age,impactMs){
+  // During the 90 ms impact pulse the paw is still loaded. Ease back
+  // from the impact and return to neutral before the recovery timer ends.
+  const phase=clamp((age-impactMs)/RELEASE_ARC_MS);
+  return Math.sin(Math.PI*phase)**2;
+}
 // Reuse the articulated joints, leave the wrist and pad planted while the
 // toes relax. Direction follows the pad's under-side, not the world axes.
 function curlReleasedDigits(rig,name,age){
@@ -133,13 +160,13 @@ export class DuelPose {
       rig.bones.forEach((bone, i) => bone.quaternion.slerp(from.joints[i], amount));
     });
   }
-  pinPalms(match) {
+  pinPalms(match, releasing=0) {
     // Resolve the upper pair first, then repeat both pairs after their targets
     // have moved with the other rig. The neutral overtime endpoint uses this
     // same solver so it terminates where the first controllable frame starts.
     for (const name of ['FR', 'FL', 'FR', 'FL'])
       for (const [role, rig] of this.rigs.entries()) {
-        if (match?.paws[role][name === 'FL' ? 0 : 1].mode === 'regrip') continue;
+        if ((releasing&(1<<(role*2+(name==='FL'?0:1)))) || match?.paws[role][name === 'FL' ? 0 : 1].mode === 'regrip') continue;
         const goal = patchWorld(this.rigs[1 - role], name, this.targets[role][name]);
         pin(rig.limbs[name], goal);
       }
@@ -182,8 +209,21 @@ export class DuelPose {
       head.position.add(this.headBefore).sub(this.headAfter);
     }
   }
-  showReleaseGesture(rig,name,age) {
+  showReleaseGesture(rig,name,age,impact=true) {
+    const motion=releaseRetreat(age,impact?COUNTER_IMPACT_MS:0);
+    if(motion>1e-8){
+      const limb=rig.limbs[name],bound=padWorld(limb,retreatOrigin);
+      const ownShoulder=limb.upper.getWorldPosition(retreatAxis);
+      ownShoulder.sub(bound);
+      ownShoulder.z*=.4;
+      if(ownShoulder.lengthSq()>1e-6){
+        retreatTarget.copy(bound).addScaledVector(ownShoulder.normalize(),motion*(impact?15:10));
+        retreatTarget.z-=motion*(impact?6:4);
+        pin(limb,retreatTarget);
+      }
+    }
     curlReleasedDigits(rig,name,age);
+    return motion>1e-8;
   }
   neutralPose(clip, frame) {
     this.rigs.forEach((rig,role)=>rig.byName.head.position.copy(this.headRest[role]));
@@ -420,12 +460,20 @@ export class DuelPose {
       this.beforeCoatPin?.();
       this.pinPalms(match);
       this.showReceivedLoad(match,mode==='paused');
+      let withdrawn=0;
       for(const [role,rig] of this.rigs.entries())for(const [side,name] of foreNames.entries()){
         const paw=match.paws[role][side];
         const lane=role===0?side:1-side, impact=recoveryEvents[lane];
-        if(paw.mode==='recover'&&impact?.type==='counter'&&impact.actor===role&&impact.t===paw.since)
-          this.showReleaseGesture(rig,name,t-paw.since);
+        if(paw.mode==='recover'&&impact?.type==='counter'&&impact.actor===role&&impact.t===paw.since){
+          if(this.showReleaseGesture(rig,name,t-paw.since,true))withdrawn|=1<<(role*2+side);
+        }else if(unopposedGuardRelease(match,role,side)){
+          if(this.showReleaseGesture(rig,name,t-paw.since,false))withdrawn|=1<<(role*2+side);
+        }
       }
+      // The other actor may touch skin influenced by the withdrawing arm.
+      // Reconcile every remaining target, but never pin a withdrawing palm
+      // back onto its old contact point.
+      if(withdrawn)this.pinPalms(match,withdrawn);
     } else if (mode === 'regroup') {
       if (this.rejoinFrom && elapsed < REJOIN_IN_MS) this.blendTo(this.rejoinFrom, 1 - ease(elapsed / REJOIN_IN_MS));
       if (this.rejoinTo && elapsed > REJOIN_MS - REJOIN_OUT_MS)

@@ -97,7 +97,7 @@ import { DuelPose } from '../src/view/duel-pose.js';
 import { Match } from '../src/battle/match.js';
 test('gameplay contact patches and planted feet remain aligned for mixed and simultaneous actions', () => {
   let largestGap = 0,
-    largestSlip = 0;
+    largestSlip = 0, releasedSamples = 0;
   for (const role of [0, 1])
     for (const side of [0, 1])
       for (const kind of ['mixed', 'double', 'clash', 'singleClash']) {
@@ -126,7 +126,16 @@ test('gameplay contact patches and planted feet remain aligned for mixed and sim
           duel.apply('battle', t, m, role);
           const step = (t - duel.stepStart) / 400;
           for (const [actor, rig] of duel.rigs.entries()) {
-            for (const leg of ['FL', 'FR']) {
+            for (const [pawIndex,leg] of ['FL', 'FR'].entries()) {
+              const lane = actor === 0 ? pawIndex : 1-pawIndex;
+              const paw = m.paws[actor][pawIndex];
+              const counter = m.events.find(e=>e.type==='counter'&&e.actor===actor&&e.contact===lane&&e.t===paw.since);
+              // The role that actually released in this fixture can withdraw
+              // only after the impact. All other old contact checks remain.
+              if (kind==='mixed'&&actor===role&&pawIndex===side&&counter&&
+                paw.mode==='recover'&&t-counter.t>90&&t-counter.t<400){
+                releasedSamples++;continue;
+              }
               const gap =
                 padWorld(rig.limbs[leg]).distanceTo(patchWorld(duel.rigs[1 - actor], leg)) / length;
               largestGap = Math.max(largestGap, gap);
@@ -150,6 +159,7 @@ test('gameplay contact patches and planted feet remain aligned for mixed and sim
         }
       }
   console.log('Mixed gameplay max gap / planted slip (% L):', largestGap * 100, largestSlip * 100);
+  assert.equal(releasedSamples,4*30);
 });
 
 test('a second scored push during a step leaves the supporting hind foot on its mark', () => {
