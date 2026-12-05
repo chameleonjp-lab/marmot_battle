@@ -2,6 +2,7 @@ import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DuelPose } from './duel-pose.js';
 import { meadow } from './meadow.js';
+import { DuelCoat, validCoat } from './coat.js';
 
 const base = './assets/marmot/';
 async function get(file) {
@@ -14,9 +15,15 @@ export function loadAssets() {
   if (!pending)
     pending = (async () => {
       const [model, manifest] = await Promise.all([
-        new GLTFLoader().loadAsync(base + 'marmot-lite.glb'),
+        get('marmot-lite.glb').then((r) => r.arrayBuffer()),
         get('rig.json').then((r) => r.json()),
       ]);
+      const loader = new GLTFLoader();
+      const coatTask = Promise.all([get('coat-layout.json').then(r=>r.json()),get('coat-fields.bin').then(r=>r.arrayBuffer()),globalThis.crypto?.subtle?.digest('SHA-256',model)]).then(([layout,data,hash])=>{
+        const bytes=new Uint8Array(data), sha=hash && Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+        return validCoat(layout,bytes,sha)?{layout,bytes}:null;
+      }).catch(()=>null);
+      const [gltf,coat] = await Promise.all([loader.parseAsync(model,base),coatTask]);
       const clips = {};
       await Promise.all(
         Object.entries({ ...manifest.clips, ...manifest.ground }).map(async ([id, clip]) => {
@@ -35,7 +42,7 @@ export function loadAssets() {
           clips[id] = new Float32Array(raw);
         }),
       );
-      return { template: model.scene, manifest, clips };
+      return { template: gltf.scene, manifest, clips, coat };
     })().catch((e) => {
       pending = null;
       throw e;
@@ -65,9 +72,15 @@ export class Arena {
     this.scene.add(this.pose.group);
     this.rigs = this.pose.rigs;
     this.shadows = meadow(this.scene);
+    this.coat = assets.coat ? new DuelCoat(this.rigs,assets.coat,this.scene) : null;
+    if(this.coat)this.pose.beforeCoatPin=()=>this.coat.beforePin();
   }
-  reset() {
+  reset({freshMatch=false}={}) {
     this.pose.reset();
+    this.coat?.reset();
+    // The quality budget can only step down during one match. A rematch
+    // starts at the standard budget; an overtime round is still the same match.
+    if (freshMatch && this.coat) this.coat.quality.level=768;
   }
   resize() {
     const w = this.canvas.clientWidth,
@@ -82,18 +95,28 @@ export class Arena {
     this.resize();
     if (!this.w || !this.h) return;
     const { stand, shift } = this.pose.apply(mode, elapsed, match, round);
+    this.coat?.apply(mode,elapsed,match);
     for (const [i, shadow] of this.shadows.entries()) {
       const pos = this.rigs[i].actor.position;
       shadow.position.set(pos.x + shift, pos.y, 0.4);
     }
     const aspect = this.w / this.h;
-    const width = (mode === 'home' || mode === 'help' ? 665 : 705) + (1 - stand) * 260;
-    const height = Math.max(330, width / aspect);
+    const lobby = mode === 'home' || mode === 'help';
+    const opening = mode === 'intro';
+    const ending = mode === 'finish' || mode === 'result';
+    const width = (lobby ? 665 : 705) + (1 - stand) * (opening || ending ? 370 : 260);
+    const baseHeight = width / aspect;
+    // These scenes use the wider field: leave room for the standing head in
+    // a short viewport and the rear foot/tail while the actors walk in.
+    // Keep the battle/paused camera and its contact visibility unchanged.
+    const height = Math.max(lobby ? 430 : opening ? 452 : ending ? 350 + 120 * stand : 330, baseHeight);
+    const presentationLift = lobby ? 51 : opening ? 49 * stand : ending ? 60 * stand : 0;
+    const shortView = Math.min(1, Math.max(0, (575 - baseHeight) / 100));
     this.camera.left = (-height * aspect) / 2;
     this.camera.right = -this.camera.left;
     this.camera.top = height / 2;
     this.camera.bottom = -height / 2;
-    focus.set(shift * 0.78, 0, 125 - 16 * (1 - stand));
+    focus.set(shift * 0.78, 0, 125 - 16 * (1 - stand) + presentationLift * shortView);
     this.camera.position.copy(focus).add(point.set(-290, -1100, 285));
     this.camera.lookAt(focus);
     this.camera.updateProjectionMatrix();

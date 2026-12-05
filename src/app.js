@@ -35,7 +35,7 @@ let origin = performance.now(),
   seen = 0,
   needs = [],
   held = new Map(),
-  hiddenSince = null;
+  renderBlockedSince = null;
 let suspendedScene = null;
 let sceneFailure = false,
   contextLost = false;
@@ -43,6 +43,7 @@ function change(modeName) {
   lastDraw = -Infinity;
   mode = modeName;
   entered = performance.now();
+  if (renderBlockedSince !== null) renderBlockedSince = entered;
   $('game').dataset.mode = modeName;
   present();
 }
@@ -76,6 +77,8 @@ function present() {
     home = mode === 'home',
     fighting = mode === 'battle',
     paused = mode === 'paused';
+  if (paused) $('game').dataset.pauseScene = suspendedScene?.scene ?? 'battle';
+  else delete $('game').dataset.pauseScene;
   document.documentElement.lang = lang;
   document.title = s.title;
   $('language').value = lang;
@@ -213,7 +216,7 @@ async function start() {
     ids.clear();
     held.clear();
     needs = [];
-    arena.reset();
+    arena.reset({freshMatch:true});
     change('intro');
   } catch (e) {
     if (ticket === generation) {
@@ -271,8 +274,11 @@ function pause() {
   audio.stop();
   change('paused');
 }
+function inputSuspended() {
+  return document.hidden || contextLost;
+}
 function resume() {
-  if (mode !== 'paused' || document.hidden || contextLost) return;
+  if (mode !== 'paused' || inputSuspended()) return;
   if (suspendedScene) {
     const { scene, elapsed } = suspendedScene;
     suspendedScene = null;
@@ -329,7 +335,7 @@ function up(id, time) {
 }
 $('pads').addEventListener('pointerdown', (e) => {
   const b = e.target.closest('button');
-  if (!b || b.disabled || e.button !== 0) return;
+  if (!b || b.disabled || e.button !== 0 || inputSuspended()) return;
   e.preventDefault();
   try {
     b.setPointerCapture(e.pointerId);
@@ -357,6 +363,7 @@ window.addEventListener('keydown', (e) => {
   const mapping = keys[e.code];
   if (!mapping) return;
   e.preventDefault();
+  if (inputSuspended()) return;
   down(boxes[mapping[0]].querySelector('[data-action=' + mapping[1] + ']'), e.code, e.timeStamp);
 });
 window.addEventListener('keyup', (e) => {
@@ -365,22 +372,29 @@ window.addEventListener('keyup', (e) => {
 window.addEventListener('blur', interrupted);
 window.addEventListener('orientationchange', interrupted);
 matchMedia('(orientation: portrait)').addEventListener('change', interrupted);
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    hiddenSince = performance.now();
-    interrupted();
-  } else if (hiddenSince !== null) {
-    entered += performance.now() - hiddenSince;
-    hiddenSince = null;
+// A non-renderable interval counts once, even if the screen is also hidden
+// while WebGL recovers. In particular it cannot spend the finish animation.
+function syncRenderClock() {
+  const now = performance.now();
+  if (document.hidden || contextLost) renderBlockedSince ??= now;
+  else if (renderBlockedSince !== null) {
+    entered += Math.max(0, now - renderBlockedSince);
+    renderBlockedSince = null;
   }
+}
+document.addEventListener('visibilitychange', () => {
+  syncRenderClock();
+  if (document.hidden) interrupted();
 });
 $('animals').addEventListener('webglcontextlost', (e) => {
   e.preventDefault();
   contextLost = true;
+  syncRenderClock();
   interrupted();
 });
 $('animals').addEventListener('webglcontextrestored', () => {
   contextLost = false;
+  syncRenderClock();
 });
 $('start').onclick = start;
 $('help').onclick = () => change('help');

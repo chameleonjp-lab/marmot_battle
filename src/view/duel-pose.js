@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {contactPressure} from './coat.js';
 import {
   makeActor,
   sample,
@@ -16,6 +17,66 @@ const ease = (n) => {
 };
 const names = ['FL', 'FR', 'HL', 'HR'];
 const muzzle = new T.Vector3();
+const foreNames = ['FL', 'FR'];
+const REJOIN_MS = 1250;
+const REJOIN_IN_MS = 360;
+const REJOIN_OUT_MS = 290;
+const FINISH_IN_MS = 175;
+const FINISH_WALK_BLEND_MS = 130;
+const INTRO_END_MS = 3000;
+const INTRO_BLEND_MS = 280;
+const WALK_END_MS = 920;
+const WALK_BLEND_MS = 130;
+// A higher, gently rolled wrist makes letting go readable without moving the
+// held wrist or replacing the authored regrip. The extra excursion eases to
+// zero at both ends, so it cannot snap the wrist at contact restoration.
+export function regripGesture(age,duration){
+  const phase=Math.sin(Math.PI*clamp(age/duration));
+  const arc=phase*phase;
+  return {height:19*phase+13*arc,roll:-.24*arc};
+}
+export function recentPawEvents(match,t){
+  // Paw motions consult contact history only while recovering. Each lane
+  // faces opposite forepaws, so resolve the two lanes together, newest first.
+  let left=match.paws[0][0].mode==='recover'||match.paws[1][1].mode==='recover';
+  let right=match.paws[0][1].mode==='recover'||match.paws[1][0].mode==='recover';
+  const found=[undefined,undefined];
+  for(let i=match.events.length-1;i>=0&&(left||right);i--){
+    const e=match.events[i];
+    if(t-e.t>=420)break;
+    if(e.type!=='counter'&&e.type!=='hit'&&e.type!=='clash'&&e.type!=='block')continue;
+    if(e.contact===0&&left){found[0]=e;left=false;}
+    else if(e.contact===1&&right){found[1]=e;right=false;}
+  }
+  return found;
+}
+const start=new T.Vector3(),middle=new T.Vector3(),axis=new T.Vector3(),palmSide=new T.Vector3(),up=new T.Vector3();
+const parent=new T.Quaternion(),bend=new T.Quaternion();
+// Reuse the articulated joints, leave the wrist and pad planted while the
+// toes relax. Direction follows the pad's under-side, not the world axes.
+function curlReleasedDigits(rig,name,age){
+  if(age<=0||age>=280)return;
+  const weight=Math.sin(Math.PI*age/280)**2;
+  const limb=rig.limbs[name];
+  limb.tip.getWorldPosition(start);
+  palmSide.copy(limb.pad);
+  limb.tip.localToWorld(palmSide).sub(start).normalize();
+  for(let i=1;i<=4;i++){
+    const a=rig.byName[name+'digit'+i+'a'],b=rig.byName[name+'digit'+i+'b'];
+    a.getWorldPosition(start);b.getWorldPosition(middle);
+    up.subVectors(middle,start).normalize();
+    axis.crossVectors(up,palmSide);
+    if(axis.lengthSq()<1e-6)continue;
+    axis.normalize();
+    a.parent.getWorldQuaternion(parent).invert();
+    a.quaternion.premultiply(bend.setFromAxisAngle(axis.applyQuaternion(parent),weight*.30));
+    // Curve the terminal joints by a smaller amount in the same active plane.
+    a.getWorldQuaternion(parent).invert();
+    axis.crossVectors(up,palmSide).normalize().applyQuaternion(parent);
+    b.quaternion.premultiply(bend.setFromAxisAngle(axis,weight*.14));
+  }
+}
+
 export class DuelPose {
   constructor(assets) {
     this.assets = assets;
@@ -23,9 +84,22 @@ export class DuelPose {
     this.rigs = [0, 1].map(() => makeActor(assets.template, assets.manifest));
     this.group.add(...this.rigs.map((r) => r.actor));
     this.targets = this.rigs.map(() => Object.fromEntries(names.map((n) => [n, new T.Vector3()])));
+    this.loadByPaw = new Float64Array(4);
+    this.loadPoint = new T.Vector3();
+    this.headBefore = new T.Vector3();
+    this.responseAxis = new T.Vector3();
+    this.responseBasis = new T.Quaternion();
+    this.responseRotation = new T.Quaternion();
+    this.headAfter = new T.Vector3();
+    this.headRest = this.rigs.map(rig=>rig.byName.head.position.clone());
+    const index=this.rigs[0].bones.indexOf(this.rigs[0].byName.head);
+    const weights=this.rigs[0].patches.FR.filter(([bone])=>bone===index);
+    this.headAnchor=weights.length===1?new T.Vector3(...weights[0].slice(1,4)):null;
     this.reset();
   }
   reset() {
+    this.loadByPaw.fill(0);
+    this.loadAt = null;
     this.from = this.to = 0;
     this.stepStart = -1000;
     this.firstFoot = 0;
@@ -34,6 +108,90 @@ export class DuelPose {
       { x: 0, z: 0 },
     ];
     this.lastPosition = 0;
+    this.lastMode = null;
+    this.rejoinFrom = this.rejoinTo = this.finishFrom = this.introTo = null;
+  }
+  snapshot() {
+    return {
+      shift: this.group.position.x,
+      rigs: this.rigs.map(rig => ({
+        position: rig.actor.position.clone(),
+        rotation: rig.actor.quaternion.clone(),
+        pelvis: rig.bones[0].position.clone(),
+        headPosition: rig.byName.head.position.clone(),
+        joints: rig.bones.map(bone => bone.quaternion.clone()),
+      })),
+    };
+  }
+  blendTo(pose, amount) {
+    this.rigs.forEach((rig, role) => {
+      const from = pose.rigs[role];
+      rig.actor.position.lerp(from.position, amount);
+      rig.actor.quaternion.slerp(from.rotation, amount);
+      rig.bones[0].position.lerp(from.pelvis, amount);
+      rig.byName.head.position.lerp(from.headPosition, amount);
+      rig.bones.forEach((bone, i) => bone.quaternion.slerp(from.joints[i], amount));
+    });
+  }
+  pinPalms(match) {
+    // Resolve the upper pair first, then repeat both pairs after their targets
+    // have moved with the other rig. The neutral overtime endpoint uses this
+    // same solver so it terminates where the first controllable frame starts.
+    for (const name of ['FR', 'FL', 'FR', 'FL'])
+      for (const [role, rig] of this.rigs.entries()) {
+        if (match?.paws[role][name === 'FL' ? 0 : 1].mode === 'regrip') continue;
+        const goal = patchWorld(this.rigs[1 - role], name, this.targets[role][name]);
+        pin(rig.limbs[name], goal);
+      }
+  }
+  // The ordinary pin reveals which tactics really meet the other body.
+  // Receive a press only on those lanes, without moving the held target.
+  // This is a pose overlay: it does not feed the model of the match or the
+  // contact tracker, and a released paw continues its own wrist arc.
+  showReceivedLoad(match,paused) {
+    const dt=paused||this.loadAt===null?0:Math.min(100,Math.max(0,match.now-this.loadAt));
+    this.loadAt=match.now;
+    const load=this.loadByPaw;
+    for(const [role,rig] of this.rigs.entries())for(const [side,name] of foreNames.entries()){
+      const index=role*2+side;
+      const close=match.paws[role][side].mode==='push'&&
+        padWorld(rig.limbs[name],this.loadPoint).distanceToSquared(this.targets[role][name])<4;
+      const target=close?clamp((contactPressure(match,role,side)-.15)/.7):0;
+      const previous=load[index];
+      const weight=target+(previous-target)*2**(-dt/(target>previous?36:86));
+      load[index]=weight<.0001?0:weight;
+    }
+    if(!load.some(Boolean)) return;
+    for(const [role,rig] of this.rigs.entries()){
+      const left=load[(1-role)*2], right=load[(1-role)*2+1];
+      const strongest=Math.max(left,right);
+      if(!strongest)continue;
+      // The FR target contains a landmark weighted to the head. Rotate
+      // around that landmark, not around the origin of the head bone;
+      // otherwise the receiver moves the contact under a held paw.
+      if(!this.headAnchor)continue;
+      const head=rig.byName.head;
+      this.headBefore.copy(this.headAnchor).applyQuaternion(head.quaternion);
+      const away=this.responseAxis.copy(rig.actor.position).sub(this.rigs[1-role].actor.position);
+      away.set(-away.y,away.x,0).normalize();
+      head.parent.getWorldQuaternion(this.responseBasis).invert();
+      away.applyQuaternion(this.responseBasis);
+      head.quaternion.premultiply(this.responseRotation.setFromAxisAngle(away,.2*strongest));
+      head.rotateX(.06*(left-right)*(role===0?1:-1));
+      this.headAfter.copy(this.headAnchor).applyQuaternion(head.quaternion);
+      head.position.add(this.headBefore).sub(this.headAfter);
+    }
+  }
+  showReleaseGesture(rig,name,age) {
+    curlReleasedDigits(rig,name,age);
+  }
+  neutralPose(clip, frame) {
+    this.rigs.forEach((rig,role)=>rig.byName.head.position.copy(this.headRest[role]));
+    this.group.position.x = 0;
+    this.group.updateMatrixWorld();
+    this.rigs.forEach((rig, role) => sample(rig, clip, role, frame));
+    this.pinPalms();
+    return this.snapshot();
   }
   footstep(side, t) {
     const progress = clamp((t - this.stepStart) / 400);
@@ -48,11 +206,29 @@ export class DuelPose {
     const { clips, manifest } = this.assets;
     const fighting = mode === 'battle' || mode === 'paused';
     const t = match?.now ?? 0;
+    const recoveryEvents=fighting?recentPawEvents(match,t):null;
     const baseClip = round % 2 ? 'low' : 'standard';
     let id = baseClip,
       frame = heldFrame(manifest.clips[id]) + 12;
     let stand = 1,
       shift = 0;
+    if (mode === 'regroup' && this.lastMode !== mode) {
+      // Take the last displayed pose, including the contact and floor
+      // correction, before sampling a separate authored transition clip.
+      this.rejoinFrom = this.lastMode === 'battle' || this.lastMode === 'paused' ? this.snapshot() : null;
+      this.rejoinTo = this.neutralPose(clips[id], frame);
+    }
+    if (mode === 'intro' && elapsed > INTRO_END_MS - INTRO_BLEND_MS && !this.introTo) {
+      // Anticipate the first controllable stance without delaying operation.
+      this.introTo = this.neutralPose(clips[id], frame);
+    }
+    const ending = mode === 'finish' || mode === 'result';
+    if (ending && this.lastMode !== 'finish' && this.lastMode !== 'result') {
+      // A late input can leave either arm regripping when the match ends.
+      // Begin the authored finish from the last pose the player actually saw.
+      this.finishFrom = this.lastMode === 'battle' || this.lastMode === 'paused' ? this.snapshot() : null;
+    }
+    const finishMix = this.finishFrom && ending ? 1 - ease(elapsed / FINISH_IN_MS) : 0;
     if (mode === 'home' || mode === 'help' || mode === 'loading') {
       id = 'probe';
       frame = 148 + 13 * (1 + Math.sin(elapsed / 1700));
@@ -62,14 +238,23 @@ export class DuelPose {
       stand = ease((elapsed - 1250) / 1750);
     } else if (mode === 'regroup') {
       id = 'rejoin';
-      frame = (manifest.clips[id].frames - 1) * (0.49 + 0.29 * ease(elapsed / 1250));
+      frame = (manifest.clips[id].frames - 1) * (0.49 + 0.29 * ease(elapsed / REJOIN_MS));
+      shift = (this.rejoinFrom?.shift ?? 0) * (1 - ease(elapsed / REJOIN_IN_MS));
     } else if (mode === 'finish' || mode === 'result') {
       id = baseClip;
       const f = ease(elapsed / 1050);
       frame = frame + f * (manifest.clips[id].frames - 1 - frame);
       stand = 1 - f;
     } else if (fighting) {
-      const latest = match.events.filter((e) => e.type === 'clash' && t - e.t < 530);
+      const latest = [];
+      // All older entries are outside the animation window. Recover the
+      // chronological order for the existing first-clash animation clock.
+      for(let i=match.events.length-1;i>=0;i--){
+        const e=match.events[i];
+        if(t-e.t>=530)break;
+        if(e.type==='clash')latest.push(e);
+      }
+      latest.reverse();
       if (
         latest.some((e) =>
           latest.some((other) => other.contact !== e.contact && Math.abs(other.t - e.t) <= 120),
@@ -90,7 +275,11 @@ export class DuelPose {
     }
     const step = clamp((t - this.stepStart) / 400);
     if (fighting) shift = this.from + (this.to - this.from) * ease(step);
-    else if (mode === 'finish' || mode === 'result') shift = this.to * (1 - ease(elapsed / 950));
+    else if (ending) {
+      shift = this.to * (1 - ease(elapsed / 950));
+      if (finishMix) shift += (this.finishFrom.shift - shift) * finishMix;
+    }
+    this.rigs.forEach((rig,role)=>rig.byName.head.position.copy(this.headRest[role]));
     this.group.position.x = shift;
     this.group.updateMatrixWorld();
     for (const [role, rig] of this.rigs.entries()) {
@@ -99,7 +288,7 @@ export class DuelPose {
         const x = rig.actor.position.x,
           y = rig.actor.position.y,
           yaw = rig.actor.rotation.z;
-        const duration = 920,
+        const duration = WALK_END_MS,
           walk = elapsed < duration;
         sample(
           rig,
@@ -108,6 +297,14 @@ export class DuelPose {
           walk ? (elapsed * 0.06) % 60 : ((elapsed - duration) * 0.06) % 240,
           1,
         );
+        if (walk && elapsed > duration - WALK_BLEND_MS) {
+          const old = rig.bones.map(b => b.quaternion.clone());
+          const pelvis = rig.bones[0].position.clone();
+          sample(rig, clips.idle, 0, 0, 1);
+          const weight = 1 - ease((elapsed - duration + WALK_BLEND_MS) / WALK_BLEND_MS);
+          rig.bones[0].position.lerp(pelvis, weight);
+          rig.bones.forEach((bone, i) => bone.quaternion.slerp(old[i], weight));
+        }
         rig.actor.rotation.set(0, 0, yaw);
         const dir = role === 0 ? -1 : 1;
         rig.actor.position.set(x + dir * 70 * (1 - ease(elapsed / duration)), y, 0);
@@ -123,19 +320,43 @@ export class DuelPose {
           eats = winner === role || winner === null,
           dir = role === 0 ? -1 : 1;
         const f = ease((elapsed - 1050) / 800);
-        sample(
-          rig,
-          clips[f < 1 ? 'walk' : 'idle'],
-          0,
-          f < 1 ? ((elapsed - 1050) * 0.06) % 60 : ((elapsed - 1850) * 0.06) % 240,
-          1,
-        );
+        const walkAge = elapsed - 1050;
+        const entry = walkAge < FINISH_WALK_BLEND_MS ? {
+          positionZ: rig.actor.position.z,
+          rotation: rig.actor.quaternion.clone(),
+          pelvis: rig.bones[0].position.clone(),
+          joints: rig.bones.map(bone => bone.quaternion.clone()),
+        } : null;
+        if(f<1)sample(rig,clips.walk,0,(walkAge*.06)%60,1);
+        else {
+          const idleAge=elapsed-1850;
+          if(idleAge<135){
+            // Blend the last walking pose into the stationary eating stance.
+            // Position is still governed by the original eased route below.
+            sample(rig,clips.walk,0,48,1);
+            const old=rig.bones.map(b=>b.quaternion.clone());
+            const pelvis=rig.bones[0].position.clone();
+            sample(rig,clips.idle,0,(idleAge*.06)%240,1);
+            const t=ease(idleAge/135);
+            rig.bones[0].position.lerp(pelvis,1-t);
+            for(let i=0;i<old.length;i++)rig.bones[i].quaternion.slerp(old[i],1-t);
+          }else sample(rig,clips.idle,0,(idleAge*.06)%240,1);
+        }
         rig.actor.rotation.set(0, 0, yaw);
         rig.actor.position.set(
           x + (dir * (eats ? 236 : 370) - x) * f,
           y + ((eats ? -96 : 20) - y) * f,
           0,
         );
+        if (entry) {
+          // The resolved stance and the first walking clip frame differ.
+          // Blend only their presentation; keep the authored walk clock and route.
+          const stance = 1 - ease(walkAge / FINISH_WALK_BLEND_MS);
+          rig.actor.position.z = entry.positionZ * stance;
+          rig.actor.quaternion.slerp(entry.rotation, stance);
+          rig.bones[0].position.lerp(entry.pelvis, stance);
+          rig.bones.forEach((bone,i)=>bone.quaternion.slerp(entry.joints[i],stance));
+        }
         if (eats) {
           const goals = this.targets[role];
           for (const limb of names) padWorld(rig.limbs[limb], goals[limb]);
@@ -163,10 +384,7 @@ export class DuelPose {
         for (const name of names) padWorld(rig.limbs[name], targets[name]);
         const motions = [0, 1].map((side) => {
           const contact = role === 0 ? side : 1 - side;
-          const event = match.events.findLast(
-            (e) => e.contact === contact && ['counter', 'hit', 'clash', 'block'].includes(e.type),
-          );
-          return pawMotion(match.paws[role][side], event, t, role);
+          return pawMotion(match.paws[role][side], recoveryEvents[contact], t, role);
         });
         const lean =
           motions.reduce(
@@ -181,8 +399,11 @@ export class DuelPose {
           mixArm(rig, this.assets, role, letter, motion);
           if (motion?.key === 'regrip') {
             const goal = targets['F' + letter];
-            goal.z += 19 * Math.sin(Math.PI * clamp(motion.age / 850));
-            pin(rig.limbs['F' + letter], goal);
+            const gesture=regripGesture(motion.age,motion.duration);
+            const limb=rig.limbs['F'+letter];
+            goal.z+=gesture.height;
+            limb.tip.rotateY(gesture.roll);
+            pin(limb,goal);
           }
           if (step < 1 || lean) {
             // One hind foot supports while the other takes its half of the step.
@@ -196,16 +417,24 @@ export class DuelPose {
       }
     }
     if (fighting) {
-      // Both upper contacts land on the chest first. Both low contacts then follow the
-      // other forearm after its shoulder has moved, including mixed push/brace poses.
-      for (const name of ['FR', 'FL', 'FR', 'FL'])
-        for (const [role, rig] of this.rigs.entries()) {
-          const paw = match.paws[role][name === 'FL' ? 0 : 1];
-          if (paw.mode === 'regrip') continue;
-          const goal = patchWorld(this.rigs[1 - role], name, this.targets[role][name]);
-          pin(rig.limbs[name], goal);
-        }
+      this.beforeCoatPin?.();
+      this.pinPalms(match);
+      this.showReceivedLoad(match,mode==='paused');
+      for(const [role,rig] of this.rigs.entries())for(const [side,name] of foreNames.entries()){
+        const paw=match.paws[role][side];
+        const lane=role===0?side:1-side, impact=recoveryEvents[lane];
+        if(paw.mode==='recover'&&impact?.type==='counter'&&impact.actor===role&&impact.t===paw.since)
+          this.showReleaseGesture(rig,name,t-paw.since);
+      }
+    } else if (mode === 'regroup') {
+      if (this.rejoinFrom && elapsed < REJOIN_IN_MS) this.blendTo(this.rejoinFrom, 1 - ease(elapsed / REJOIN_IN_MS));
+      if (this.rejoinTo && elapsed > REJOIN_MS - REJOIN_OUT_MS)
+        this.blendTo(this.rejoinTo, ease((elapsed - (REJOIN_MS - REJOIN_OUT_MS)) / REJOIN_OUT_MS));
     }
+    if (mode === 'intro' && this.introTo && elapsed > INTRO_END_MS - INTRO_BLEND_MS)
+      this.blendTo(this.introTo, ease((elapsed - INTRO_END_MS + INTRO_BLEND_MS) / INTRO_BLEND_MS));
+    if (finishMix) this.blendTo(this.finishFrom, finishMix);
+    this.lastMode = mode;
     return { stand, shift };
   }
 }
