@@ -264,9 +264,15 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
         renderer.render(scene,camera);const before=read();
         renderer.autoClear=false;
         shade.depthTest=true;shade.side=FrontSide;renderer.render(idScene,camera);const visible=count(before,read());
+        // Vary one diagnostic setting at a time. A zero/positive ratio by
+        // itself cannot tell an away-facing patch from an obstructed patch.
+        renderer.autoClear=true;renderer.render(scene,camera);
+        renderer.autoClear=false;shade.side=DoubleSide;renderer.render(idScene,camera);
+        const eitherWithDepth=count(before,read());
         renderer.autoClear=true;
-        shade.depthTest=false;shade.side=DoubleSide;renderer.render(idScene,camera);const potential=count(null,read());
-        return {visible,potential};
+        shade.depthTest=false;shade.side=FrontSide;renderer.render(idScene,camera);const frontPotential=count(null,read());
+        shade.side=DoubleSide;renderer.render(idScene,camera);const potential=count(null,read());
+        return {visible,potential,frontPotential,eitherWithDepth};
       }finally{geometry.dispose();}
     };
     try{
@@ -507,8 +513,12 @@ try{
     }
     await writeFile(dest+'/contact-depth.json',JSON.stringify({revision,rows},null,2));
     assert.ok(rows.every(r=>r.depth.palm.potential>0),'palm ID pass missing geometry');
-    for(const {depth} of rows)for(const mask of [depth.palm,depth.patch].filter(Boolean))
-      assert.ok(mask.visible>=0&&mask.visible<=mask.potential,'invalid depth coverage');
+    for(const {depth} of rows)for(const mask of [depth.palm,depth.patch].filter(Boolean)){
+      const {visible,potential,frontPotential,eitherWithDepth}=mask;
+      assert.ok([visible,potential,frontPotential,eitherWithDepth].every(Number.isSafeInteger));
+      assert.ok(0<=visible&&visible<=frontPotential&&frontPotential<=potential,JSON.stringify(mask));
+      assert.ok(visible<=eitherWithDepth&&eitherWithDepth<=potential,JSON.stringify(mask));
+    }
     const hold=rows.filter(r=>r.t===450);
     for(const width of [402,700]){
       const trials=hold.filter(r=>r.width===width);

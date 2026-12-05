@@ -673,3 +673,43 @@ test('walk-to-idle and intro-to-battle join without a cut in all four openings',
     assert.equal(m.now,0);
   }
 });
+
+test('bilateral block, single release and end of the remaining hold leave no idle pressure',async()=>{
+  const {contactPressure}=await import('../src/view/coat.js');
+  const rows=[];
+  for(const defender of [0,1])for(const released of [0,1]){
+    const attacker=1-defender,m=new Match();
+    const input=[0,1].flatMap(side=>[{t:0,actor:defender,side,action:'guard'},
+      {t:50,actor:attacker,side:1-side,action:'push'}]);
+    input.push({t:650,actor:defender,side:released,action:'up'});
+    const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+    const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);coat.quality.level=0;
+    pose.beforeCoatPin=()=>coat.beforePin();
+    const peak={pressure:0,tilt:0}, residual={pressure:0,tilt:0};
+    let holding,block,impact;
+    for(let t=0;t<=2560;t+=10){
+      m.advanceTo(t,input.filter(e=>e.t>t-10&&e.t<=t));
+      pose.apply('battle',t,m,0);coat.apply('battle',t,m);
+      if(t===550)block=m.paws[defender].map(p=>p.mode);
+      if(t===650)impact=contactPressure(m,defender,released);
+      if(t===800)holding=[contactPressure(m,defender,released),contactPressure(m,defender,1-released)];
+      for(const a of coat.actors)for(const i of a.field.live){
+        const pressure=a.field.pressure[i],tilt=Math.hypot(a.field.slope[i*2],a.field.slope[i*2+1]);
+        peak.pressure=Math.max(peak.pressure,pressure);
+        peak.tilt=Math.max(peak.tilt,tilt);
+        if(t===2550){residual.pressure=Math.max(residual.pressure,pressure);residual.tilt=Math.max(residual.tilt,tilt);}
+      }
+    }
+    rows.push({defender,released,block,impact,holding,peak,residual,contacts:coat.contacting.size,
+      pressurePercent:100*residual.pressure/peak.pressure,tiltPercent:100*residual.tilt/peak.tilt});
+  }
+  console.log('Bilateral release at 2550ms:',JSON.stringify(rows));
+  for(const row of rows){
+    assert.deepEqual(row.block,['return','return']);
+    assert.equal(row.impact,1);
+    assert.equal(row.holding[1],.35);
+    assert.ok(row.contacts>0&&row.peak.pressure>0&&row.peak.tilt>0,JSON.stringify(row));
+    assert.ok(row.pressurePercent<1&&row.tiltPercent<1,JSON.stringify(row));
+    assert.equal(row.holding[0],0,JSON.stringify(row));
+  }
+});

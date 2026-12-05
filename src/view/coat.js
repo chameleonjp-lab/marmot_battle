@@ -34,7 +34,9 @@ export function contactPressure(match,role,k){
   const age=Math.max(0,match.now-paw.since);
   if(paw.mode==='push')return .15+.70*clamp(age/500);
   if(paw.mode==='guard'||paw.mode==='return')return .35;
-  return .15;
+  // A free or recovering palm may still be within reach and keep its
+  // surface anchor. That is not load; stop feeding the release decay.
+  return paw.mode==='caught'?.15:0;
 }
 export function validCoat(layout,bytes,modelSha) {
   return layout?.version===2 && layout.sha===MODEL && modelSha===MODEL &&
@@ -581,7 +583,7 @@ export class DuelCoat {
         const slide=bindSlide(contact.vertices.map(i=>graph.rest[i]),contact.vertices.map(posed),torque);
         const pressure=contactPressure(match,role,k);
         if(paw.mode!=='guard')effort[role][k]=clamp((pressure-.15)/.7);
-        targets[1-role].push({...contactPatch(graph,contact),pressure,slide:slide.map(axis=>clamp(axis,-1,1))});
+        if(pressure>0)targets[1-role].push({...contactPatch(graph,contact),pressure,slide:slide.map(axis=>clamp(axis,-1,1))});
         links.push({role,cn:contact,limb});
       }
     }
