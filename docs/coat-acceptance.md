@@ -1,4 +1,4 @@
-# 毛並み・接触の完成判定（第3版・管理正本）
+# 毛並み・接触の完成判定（第4版・管理正本）
 
 このファイルが唯一の判断基準。Driveは版付き証拠とこの表の控え専用。着手版と旧提出版 d48da3a は履歴であり、現行版の証拠に転用しない。対象ブランチ feature/full-body-coat-contact、PR #4。ハーネスの固定入力・固定カメラ・描画とゲーム状態の分離を適用する。既存GLB・骨・クリップ・勝敗は変更対象外。
 
@@ -28,9 +28,13 @@
 ### 自動ゲートの運用
 `node tools/coat-ready.mjs live-pr.json acceptance-receipt.json verified-actions.json` は同一SHA・全行の合格・目視・18件の端末証跡・CIを突合する。入力ファイルへの記載は証拠自体ではない。担当者がURL、目視記録、端末と計測区間、Actionsの実行結果を現物照合し、それでもPRの状態変更は自動実行しない。必要検査の設定がない状態では、人による無条件のマージを機械的には禁止できない。
 
-- **受領票 v3**：最上位は `version: 3`、`sha`、`gates`。各行は `state`、`sha`、`evidence: [{sha, url}, …]` と、通常画角の `visual: {sha, url, state, observation}`。診断画角を通常画角の目視の代わりにしない。
+- **受領票 v4**：最上位は `version: 4`、`sha`、`gates`。各行は `state`、`sha`、`evidence: [{sha, url}, …]` と、通常画角の `visual: {sha, url, state, observation}`。診断画角を通常画角の目視の代わりにしない。
+- **G1〜G4の範囲**：同一SHA・実ファイルURLの `coverage` を追加。G1の `angles` は2体（A/B）の `A/whole/1`〜18・`A/details/1`〜10とBの同じ範囲。各行に `case, sha, url, sameCamera, referenceIncluded, beforeIncluded, afterIncluded`。G1の `motion` は `press, head-turn, step, recoil`。
+- **G2**：`coverage.cases` は `regrip-while-held, dual-press-single-release, swap-attacker, continuous-slide, recoil-recontact`。各行に同一SHA・URL、`normalView, normalSpeed, contactVisible, pressingSideVisible`。掛け直しと片側解放は `releaseVisible` も必要。対象の掌 `palms`（`A-left, A-right, B-left, B-right`）を試験ごとに列記し、合計で4本すべてが対象になること。診断用拡大や片方だけ可視の資料から通常画角を合格にしない。
+- **G3**：`coverage.poses` に `idle, approach, stand, step, press, recoil, disengage, finish` と `floorContactReviewed`。**G4**：`coverage.cases` に `full-match-rematch, two-finger-input, overtime, pause-resume, app-switch, orientation, webgl-recovery` と `renderedBrowser`。どちらも行ごとに `case, sha, url`。同じ比較資料の索引を再利用できるが、内容を実際に開いて各項目の合格を確認する。v3の受領票は範囲が判別できないためそのまま使わない。
 - **G5**：`metrics` に個々の測定表への `sha, url`、`heldGapPercentL`、`plantedSlipPercentL`、`indentationPercentL`、`offTargetPressure`、`releasePressurePercent`、`releaseTiltPercent`、`tailEndDeltaPercentL`。距離系は L に対する百分率、解放後は1.5秒時点のピーク比の百分率。非対象圧は絶対値でゼロ。数値欄が空なら最新の証拠があっても止める。
 - **G6**：`device` に `referenceSha, model, browser, iosVersion, browserVersion`。現行版はPRの `base_sha` に固定し、候補から毛を無効にした構成で代用しない。各 `samples` 行は `sha, sourceSha, observedCardBudget, secureContext, activeCoat, url, orientation, variant, trial, intervalId, validSeconds, p95Ms, viewport: {width,height,dpr}, inputs, camera, cardBudget, interrupted, recording`。各向きで `base/fur/full` と試行1〜3を一意にそろえ、30秒未満・区間再使用・寸法/入力/カメラ/品質の不一致は止める。向きは `portrait/landscape`。`sha` は受領票の候補。実行した `sourceSha` は現行が `base_sha`、毛のみと毛＋接触は `head_sha`。768束の同じ負荷条件を指定し、実測の `observedCardBudget` は現行0、毛のみと毛＋接触768。信頼済みHTTPSの実機で `secureContext: true`、現行は `activeCoat: false`、毛のみと毛＋接触は `activeCoat: true` を確認する。各対照試行のフル版が現行比＋10%以内か確認する。
+- **G6 画面寸法の同等性**：実測の寸法が縦402×700・横700×402と異なる場合、向きだけでは可としない。該当方向の `viewportEquivalence` に、同一SHA・比較資料URL、`reference`（幅高さ）、`actual`（実測幅高さDPR）、`sameFraming: true`、`observation` を記録する。端末自体の外形とゲームの表示範囲を混同せず、通常画角が同等と現物で確認した場合だけ受領する。
 - **G6 肩の実表示**：`device.shoulder.portrait` と `device.shoulder.landscape` に `sha, url, method: "physical-display", baseSourceSha, fullSourceSha, baseFrames, fullFrames`。画面の実表示を撮っていない推定値は入力しない。判定は現行より＋1フレーム以内。
 - `verify-coat` の検査記録は `sha, check, conclusion, url`。URLはこのリポジトリの該当Actions実行またはジョブ。このチェックは書式、値、版の整合を検査するだけで、リンク先の真正性や実機操作を保証しない。責任者が現物を開き、モック、同じ録画の流用、サンプル外の映像を除外してから手動で判断する。承認時の検査入力例はテストの架空データであり、本番の証拠ではない。
 

@@ -12,6 +12,52 @@ const link=s=>typeof s==='string'&&/^https:\/\/[^\s/?#]+[^\s]*$/i.test(s);
 const record=(r,head)=>r?.sha===head&&link(r.url);
 const evidence=(r,head)=>Array.isArray(r)&&r.length>0&&r.every(v=>record(v,head));
 
+const actors=['A','B'];
+const palms=['A-left','A-right','B-left','B-right'];
+const poses=['idle','approach','stand','step','press','recoil','disengage','finish'];
+const playCases=['full-match-rematch','two-finger-input','overtime','pause-resume',
+  'app-switch','orientation','webgl-recovery'];
+const touchCases=['regrip-while-held','dual-press-single-release','swap-attacker',
+  'continuous-slide','recoil-recontact'];
+const visiblyReleases=new Set(['regrip-while-held','dual-press-single-release']);
+
+// These are scope declarations backed by actual files, not an image judge.
+// A single success sentence or a diagnostic zoom cannot stand for an entire gate.
+function checkedCases(list,keys,head,validate=()=>true) {
+  if(!Array.isArray(list)||list.length!==keys.length)return false;
+  const remaining=new Set(keys);
+  return list.every(r=>record(r,head)&&remaining.delete(r.case)&&validate(r));
+}
+function coverageBlockers(gate,row,head) {
+  const c=row?.coverage;
+  if(gate==='G1'){
+    const names=actors.flatMap(actor=>[['whole',18],['details',10]].flatMap(([group,n])=>
+      Array.from({length:n},(_,i)=>[actor,group,i+1].join('/'))));
+    if(!checkedCases(c?.angles,names,head,r=>
+      r.sameCamera===true&&r.referenceIncluded===true&&r.beforeIncluded===true&&r.afterIncluded===true))
+      return ['G1 requires 18 whole and 10 detail comparisons for each animal, with reference/before/after'];
+    if(!checkedCases(c?.motion,['press','head-turn','step','recoil'],head))
+      return ['G1 motion coverage missing press, head-turn, step or recoil'];
+  }
+  if(gate==='G2'){
+    const covered=new Set();
+    if(!checkedCases(c?.cases,touchCases,head,r=>{
+      if(r.normalView!==true||r.normalSpeed!==true||r.contactVisible!==true||r.pressingSideVisible!==true||
+        (visiblyReleases.has(r.case)&&r.releaseVisible!==true)||
+        !Array.isArray(r.palms)||!r.palms.length||new Set(r.palms).size!==r.palms.length||
+        r.palms.some(x=>!palms.includes(x)))return false;
+      r.palms.forEach(p=>covered.add(p));
+      return true;
+    })||covered.size!==4)return ['G2 requires all five normal-view motion cases and four observed palms'];
+  }
+  if(gate==='G3'&&!checkedCases(c?.poses,poses,head,r=>r.floorContactReviewed===true))
+    return ['G3 requires eight distinct poses with ground contact reviewed'];
+  if(gate==='G4'&&!checkedCases(c?.cases,playCases,head,r=>r.renderedBrowser===true))
+    return ['G4 requires seven rendered browser scenarios'];
+  return [];
+}
+
+
 function metricsFit(m){
   return nonnegative(m?.heldGapPercentL)&&m.heldGapPercentL<=.8&&
     nonnegative(m.plantedSlipPercentL)&&m.plantedSlipPercentL<=.5&&
@@ -48,6 +94,14 @@ function deviceBlockers(d,head,baseSha){
        (s.orientation==='portrait'?v.width>=v.height:v.width<=v.height)){
       fail.push('G6 invalid measurement '+key);continue;
     }
+    const [referenceWidth,referenceHeight]=s.orientation==='portrait'?[402,700]:[700,402];
+    if(v.width!==referenceWidth||v.height!==referenceHeight){
+      const eq=d.viewportEquivalence?.[s.orientation], alt=eq?.actual;
+      if(!record(eq,head)||eq.reference?.width!==referenceWidth||eq.reference?.height!==referenceHeight||
+        alt?.width!==v.width||alt?.height!==v.height||alt?.dpr!==v.dpr||
+        eq.sameFraming!==true||!text(eq.observation))
+        fail.push('G6 unreviewed equivalent viewport '+key);
+    }
     sources.add(s.intervalId);
     const config=JSON.stringify([v.width,v.height,v.dpr,s.inputs,s.camera,s.cardBudget]);
     const group=suite.get(s.orientation)??{config,sets:new Map()};
@@ -79,7 +133,7 @@ export function blockers(pr, receipt, verification) {
   const reasons=[];
   if(pr.state!=='open'||pr.merged!==false||pr.draft!==true||pr.number!==4||
      pr.url!=='https://github.com/'+repo+'/pull/4')reasons.push('not the intended open Draft PR #4');
-  if(receipt?.version!==3||receipt.sha!==head)reasons.push('v3 acceptance receipt does not match PR head');
+  if(receipt?.version!==4||receipt.sha!==head)reasons.push('v4 acceptance receipt does not match PR head');
   if(verification?.sha!==head||verification.check!=='verify-coat'||verification.conclusion!=='success'||
      !/^https:\/\/github\.com\/chameleonjp-lab\/marmot_battle\/actions\/runs\/\d+(?:\/job\/\d+)?$/.test(verification.url??''))
     reasons.push('no successful verify-coat check for PR head');
@@ -89,6 +143,7 @@ export function blockers(pr, receipt, verification) {
       reasons.push(gate+' has no passing same-head evidence');
     if(!record(row?.visual,head)||row.visual.state!=='pass'||!text(row.visual.observation))
       reasons.push(gate+' missing same-head passing visual observation');
+    reasons.push(...coverageBlockers(gate,row,head));
     if(gate==='G5'&&(!record(row?.metrics,head)||!metricsFit(row.metrics)))
       reasons.push('G5 measured same-head values missing or outside thresholds');
     if(gate==='G6')reasons.push(...deviceBlockers(row?.device,head,pr.base_sha));

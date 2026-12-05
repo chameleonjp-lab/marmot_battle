@@ -11,6 +11,18 @@ function fixture(){
   const gates=Object.fromEntries([1,2,3,4,5,6].map(n=>['G'+n,{
     state:'pass',sha,evidence:[evidence],visual:{...evidence,state:'pass',observation:'fixture only'},
   }]));
+  const enumerated=(cases,props={})=>cases.map(c=>({...evidence,case:c,...props}));
+  gates.G1.coverage={angles:enumerated(['A','B'].flatMap(actor=>
+    [['whole',18],['details',10]].flatMap(([group,n])=>Array.from({length:n},(_,i)=>actor+'/'+group+'/'+(i+1)))),
+    {sameCamera:true,referenceIncluded:true,beforeIncluded:true,afterIncluded:true}),
+    motion:enumerated(['press','head-turn','step','recoil'])};
+  gates.G2.coverage={cases:enumerated([
+    'regrip-while-held','dual-press-single-release','swap-attacker','continuous-slide','recoil-recontact',
+  ],{normalView:true,normalSpeed:true,contactVisible:true,pressingSideVisible:true,releaseVisible:true,
+    palms:['A-left','A-right','B-left','B-right']})};
+  gates.G3.coverage={poses:enumerated(['idle','approach','stand','step','press','recoil','disengage','finish'],{floorContactReviewed:true})};
+  gates.G4.coverage={cases:enumerated(['full-match-rematch','two-finger-input','overtime','pause-resume',
+    'app-switch','orientation','webgl-recovery'],{renderedBrowser:true})};
   gates.G5.metrics={...evidence,heldGapPercentL:.8,plantedSlipPercentL:.5,indentationPercentL:.35,
     offTargetPressure:0,releasePressurePercent:.99,releaseTiltPercent:.99,tailEndDeltaPercentL:.2};
   gates.G6.device={referenceSha:baseSha,model:'iPhone 17 Pro',browser:'Safari',iosVersion:'fixture',browserVersion:'fixture',
@@ -21,7 +33,7 @@ function fixture(){
       intervalId:[orientation,variant,trial].join('-'),
     })))),
     shoulder:Object.fromEntries(['portrait','landscape'].map(o=>[o,{...evidence,method:'physical-display',baseSourceSha:baseSha,fullSourceSha:sha,baseFrames:2,fullFrames:3}]))};
-  return {version:3,sha,gates};
+  return {version:4,sha,gates};
 }
 const rejected=(mutate,pattern)=>{
   const x=fixture();mutate(x);assert.match(blockers(pr,x,run).join('\n'),pattern);
@@ -66,7 +78,7 @@ test('G6 rejects simulated, duplicate, short, interrupted, recorded, changed, sl
 });
 
 test('G6 rejects baseline substitutions and distinguishes requested from measured strand count',()=>{
-  rejected(x=>x.version=2,/v3 acceptance/);
+  rejected(x=>x.version=2,/v4 acceptance/);
   rejected(x=>x.gates.G6.device.samples[0].secureContext=false,/invalid measurement/);
   rejected(x=>x.gates.G6.device.samples.find(s=>s.variant==='full').activeCoat=false,/invalid measurement/);
   rejected(x=>x.gates.G6.device.referenceSha=sha,/main reference/);
@@ -76,4 +88,32 @@ test('G6 rejects baseline substitutions and distinguishes requested from measure
   rejected(x=>x.gates.G6.device.samples.find(s=>s.variant==='full').sourceSha=baseSha,/invalid measurement/);
   rejected(x=>x.gates.G6.device.shoulder.portrait.baseSourceSha=sha,/physical shoulder/);
   assert.match(blockers({...pr,base_sha:'f'.repeat(40)},fixture(),run).join(' '),/main reference/);
+});
+
+test('coverage cannot substitute duplicate angles, motion tags or crops for acceptance',()=>{
+  rejected(x=>x.version=3,/v4 acceptance/);
+  rejected(x=>x.gates.G1.coverage.angles.pop(),/G1 requires 18 whole/);
+  rejected(x=>x.gates.G1.coverage.angles[28].case=x.gates.G1.coverage.angles[0].case,/G1 requires 18 whole/);
+  rejected(x=>x.gates.G1.coverage.angles[0].referenceIncluded=false,/G1 requires 18 whole/);
+  rejected(x=>x.gates.G1.coverage.angles[1].sha='7'.repeat(40),/G1 requires 18 whole/);
+  rejected(x=>x.gates.G1.coverage.motion.pop(),/G1 motion coverage/);
+  for(const k of ['normalView','normalSpeed','contactVisible','pressingSideVisible','releaseVisible'])
+    rejected(x=>x.gates.G2.coverage.cases[0][k]=false,/G2 requires all five/);
+  rejected(x=>x.gates.G2.coverage.cases.forEach(c=>c.palms=c.palms.slice(0,3)),/G2 requires all five/);
+  rejected(x=>x.gates.G3.coverage.poses[0].floorContactReviewed=false,/G3 requires eight/);
+  rejected(x=>x.gates.G4.coverage.cases[1].renderedBrowser=false,/G4 requires seven/);
+});
+
+test('G6 asks for equivalence evidence when physical Safari reports a different content viewport',()=>{
+  const f=fixture(),d=f.gates.G6.device;
+  const v={width:402,height:741,dpr:3};
+  for(const trial of d.samples.filter(r=>r.orientation==='portrait'))trial.viewport=v;
+  assert.match(blockers(pr,f,run).join(' '),/unreviewed equivalent viewport/);
+  d.viewportEquivalence={portrait:{
+    sha,url:'https://fixture.invalid/equivalent',reference:{width:402,height:700},actual:{...v},
+    sameFraming:true,observation:'fixture only',
+  }};
+  assert.deepEqual(blockers(pr,f,run),[]);
+  d.viewportEquivalence.portrait.actual.height=742;
+  assert.match(blockers(pr,f,run).join(' '),/unreviewed equivalent viewport/);
 });
