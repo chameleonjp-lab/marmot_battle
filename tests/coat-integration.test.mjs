@@ -641,3 +641,35 @@ test('a last-second regrip carries the last visible pose into the finish',()=>{
     assert.deepEqual(m.result,{winner:role,reason:'time'});
   }
 });
+
+test('walk-to-idle and intro-to-battle join without a cut in all four openings',()=>{
+  const probes=['head','scapulaL','scapulaR','palmL','palmR','footL','footR','tail2'];
+  for(const round of [0,1,2,3]){
+    const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+    const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);coat.quality.level=0;
+    pose.beforeCoatPin=()=>coat.beforePin();
+    const m=new Match();
+    const frame=(mode,t)=>{
+      pose.apply(mode,t,m,round);coat.apply(mode,t,m);
+      for(const a of coat.actors){
+        a.syncSkin();
+        assert.ok(a.tailMinimumZ()>=-1e-4,mode+' tail below floor at '+t);
+        for(const paw of ['FL','FR','HL','HR']) assert.ok(a.soleZ(paw)>=-1e-4,mode+' sole below floor at '+t);
+      }
+      return pose.rigs.flatMap(r=>probes.map(n=>r.byName[n].getWorldPosition(new Vector3())));
+    };
+    for(let t=784;t<919;t+=8)frame('intro',t);
+    const jump=(a,b)=>a.map((v,i)=>v.distanceTo(b[i]));
+    const stand=jump(frame('intro',919),frame('intro',920));
+    assert.ok(Math.max(...stand)<.3,'walk exit '+round+': '+Math.max(...stand));
+    for(let t=2720;t<2999;t+=8)frame('intro',t);
+    const start=jump(frame('intro',2999),frame('battle',0));
+    for(let i=0;i<start.length;i++){
+      const n=probes[i%probes.length];
+      // Only palms settle onto the newly active coat/contact envelope.
+      assert.ok(start[i]<(n.startsWith('palm')?LENGTH*.008:1),n+' at start: '+start[i]);
+    }
+    assert.equal(m.phase,'battle');
+    assert.equal(m.now,0);
+  }
+});

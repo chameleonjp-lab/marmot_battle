@@ -20,6 +20,10 @@ const REJOIN_MS = 1250;
 const REJOIN_IN_MS = 360;
 const REJOIN_OUT_MS = 290;
 const FINISH_IN_MS = 175;
+const INTRO_END_MS = 3000;
+const INTRO_BLEND_MS = 280;
+const WALK_END_MS = 920;
+const WALK_BLEND_MS = 130;
 export class DuelPose {
   constructor(assets) {
     this.assets = assets;
@@ -39,7 +43,7 @@ export class DuelPose {
     ];
     this.lastPosition = 0;
     this.lastMode = null;
-    this.rejoinFrom = this.rejoinTo = this.finishFrom = null;
+    this.rejoinFrom = this.rejoinTo = this.finishFrom = this.introTo = null;
   }
   snapshot() {
     return {
@@ -72,6 +76,13 @@ export class DuelPose {
         pin(rig.limbs[name], goal);
       }
   }
+  neutralPose(clip, frame) {
+    this.group.position.x = 0;
+    this.group.updateMatrixWorld();
+    this.rigs.forEach((rig, role) => sample(rig, clip, role, frame));
+    this.pinPalms();
+    return this.snapshot();
+  }
   footstep(side, t) {
     const progress = clamp((t - this.stepStart) / 400);
     const fraction = clamp((progress - (side === this.firstFoot ? 0 : 0.5)) * 2);
@@ -94,11 +105,11 @@ export class DuelPose {
       // Take the last displayed pose, including the contact and floor
       // correction, before sampling a separate authored transition clip.
       this.rejoinFrom = this.lastMode === 'battle' || this.lastMode === 'paused' ? this.snapshot() : null;
-      this.group.position.x = 0;
-      this.group.updateMatrixWorld();
-      this.rigs.forEach((rig, role) => sample(rig, clips[id], role, frame));
-      this.pinPalms();
-      this.rejoinTo = this.snapshot();
+      this.rejoinTo = this.neutralPose(clips[id], frame);
+    }
+    if (mode === 'intro' && elapsed > INTRO_END_MS - INTRO_BLEND_MS && !this.introTo) {
+      // Anticipate the first controllable stance without delaying operation.
+      this.introTo = this.neutralPose(clips[id], frame);
     }
     const ending = mode === 'finish' || mode === 'result';
     if (ending && this.lastMode !== 'finish' && this.lastMode !== 'result') {
@@ -157,7 +168,7 @@ export class DuelPose {
         const x = rig.actor.position.x,
           y = rig.actor.position.y,
           yaw = rig.actor.rotation.z;
-        const duration = 920,
+        const duration = WALK_END_MS,
           walk = elapsed < duration;
         sample(
           rig,
@@ -166,6 +177,14 @@ export class DuelPose {
           walk ? (elapsed * 0.06) % 60 : ((elapsed - duration) * 0.06) % 240,
           1,
         );
+        if (walk && elapsed > duration - WALK_BLEND_MS) {
+          const old = rig.bones.map(b => b.quaternion.clone());
+          const pelvis = rig.bones[0].position.clone();
+          sample(rig, clips.idle, 0, 0, 1);
+          const weight = 1 - ease((elapsed - duration + WALK_BLEND_MS) / WALK_BLEND_MS);
+          rig.bones[0].position.lerp(pelvis, weight);
+          rig.bones.forEach((bone, i) => bone.quaternion.slerp(old[i], weight));
+        }
         rig.actor.rotation.set(0, 0, yaw);
         const dir = role === 0 ? -1 : 1;
         rig.actor.position.set(x + dir * 70 * (1 - ease(elapsed / duration)), y, 0);
@@ -269,6 +288,8 @@ export class DuelPose {
       if (this.rejoinTo && elapsed > REJOIN_MS - REJOIN_OUT_MS)
         this.blendTo(this.rejoinTo, ease((elapsed - (REJOIN_MS - REJOIN_OUT_MS)) / REJOIN_OUT_MS));
     }
+    if (mode === 'intro' && this.introTo && elapsed > INTRO_END_MS - INTRO_BLEND_MS)
+      this.blendTo(this.introTo, ease((elapsed - INTRO_END_MS + INTRO_BLEND_MS) / INTRO_BLEND_MS));
     if (finishMix) this.blendTo(this.finishFrom, finishMix);
     this.lastMode = mode;
     return { stand, shift };
