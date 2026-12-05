@@ -18,7 +18,8 @@ export function makeCorridor(mesh, bytes, seed) {
   const allowed=i=>bytes[i*6+1] && rest[i].distanceToSquared(origin)<EXTENT**2 &&
     (seed.name==='FL'?bytes[i*6]===3&&rest[i].y*side>0:bytes[i*6]<3) &&
     seedNormal.dot(normals[i])>.2;
-  const walls=new Map(), key=i=>rest[i].toArray().map(x=>Math.round(x*10000)).join(':');
+  const walls=new Map(), vertexKeys=[];
+  const key=i=>vertexKeys[i]??=(rest[i].toArray().map(x=>Math.round(x*10000)).join(':'));
   const faces=new Map(), neighbors=new Map();
   for(let f=0;f<index.count/3;f++){
     const ids=[index.getX(f*3),index.getX(f*3+1),index.getX(f*3+2)];
@@ -50,7 +51,18 @@ export function makeCorridor(mesh, bytes, seed) {
     for(const f of incident.get(k)??[])for(const j of faces.get(f))if(key(j)===k)shared.add(j);
     weldNormals.set(i,[...shared].reduce((n,j)=>n.add(normals[j]),V()).normalize());
   }
-  return {corridor,rest,normals,weldNormals,origin,seed,neighbors,incident,key,faces};
+  // Topology and authored normals do not vary with poses. Keep first-visit
+  // order so equal-cost paths expand exactly as with the original face fans.
+  const patchTopology=new Map();
+  for(const i of weldNormals.keys()){
+    const faceIds=incident.get(key(i));
+    const edges=new Set();
+    for(const face of faceIds)for(const j of faces.get(face)){
+      if(j!==i&&normals[i].dot(normals[j])>.72)edges.add(j);
+    }
+    patchTopology.set(i,{faceIds,edges:[...edges]});
+  }
+  return {corridor,rest,normals,weldNormals,origin,seed,neighbors,incident,key,faces,patchTopology};
 }
 
 export function projectContact(graph, posed, target, previousFace=graph.seed.face, anchor=null) {
@@ -109,7 +121,7 @@ export function projectContact(graph, posed, target, previousFace=graph.seed.fac
 // Spread pressure over surface edges; do not use Euclidean distance to jump across folds.
 // The vertex distance from the moving barycentric origin is continuous at welded edges.
 export function contactPatch(graph, contact) {
-  const {rest,normals,weldNormals,key,incident,faces}=graph;
+  const {rest,normals,weldNormals,key,incident,faces,patchTopology}=graph;
   const center=V(), queue=[], best=new Map(), visited=new Set();
   contact.vertices.forEach((i,j)=>center.addScaledVector(rest[i],contact.bary[j]));
   normal.set(0,0,0);contact.vertices.forEach((i,j)=>normal.addScaledVector(weldNormals?.get(i)??normals[i],contact.bary[j]));
@@ -131,7 +143,7 @@ export function contactPatch(graph, contact) {
   for(const [k,i] of contact.vertices.entries()){
     const w=contact.bary[k];
     if(w<=0)continue;
-    for(const f of incident.get(key(i))??[])localFaces.set(f,(localFaces.get(f)??0)+w);
+    for(const f of patchTopology?.get(i)?.faceIds??incident.get(key(i))??[])localFaces.set(f,(localFaces.get(f)??0)+w);
   }
   for(const [f,support] of localFaces)for(const i of faces.get(f)){
     if(normal.dot(weldNormals?.get(i)??normals[i])>.72)offer(i,metric(rest[i],center)+(1-support));
@@ -140,7 +152,9 @@ export function contactPatch(graph, contact) {
     queue.sort((a,b)=>b[1]-a[1]);const [i,d]=queue.pop();
     if(visited.has(i))continue;
     visited.add(i);
-    for(const f of incident.get(key(i))??[])for(const j of faces.get(f))
+    const edges=patchTopology?.get(i)?.edges;
+    if(edges)for(const j of edges)offer(j,d+metric(rest[i],rest[j]));
+    else for(const f of incident.get(key(i))??[])for(const j of faces.get(f))
       if(normals[i].dot(normals[j])>.72)offer(j,d+metric(rest[i],rest[j]));
   }
   return {indices:[...visited],weights:[...visited].map(i=>(1-best.get(i)**2)**2)};

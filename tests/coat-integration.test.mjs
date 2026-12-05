@@ -895,3 +895,24 @@ test('mixed play and overtime keep the deformed ground surfaces clear through re
     },null,2));
   }
 });
+
+test('cached pressure topology exactly preserves ordered indices and weights at every authored face',async()=>{
+  const {contactPatch}=await import('../src/view/coat-surface.js');
+  const pose=new DuelPose({template,manifest,clips}), scene=new Scene();scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);
+  const points=[[1,0,0],[0,1,0],[0,0,1],[.5,.5,0],[0,.5,.5],[.5,0,.5],[1/3,1/3,1/3],[.10,.37,.53]];
+  let compared=0;
+  for(const [k,g] of coat.graphs.entries()){
+    const uncached={...g,patchTopology:null};
+    assert.ok(g.patchTopology.size>0);
+    for(const {vertices,face} of g.corridor)for(const bary of points){
+      const contact={vertices,face,bary};
+      const expected=contactPatch(uncached,contact),actual=contactPatch(g,contact);
+      assert.deepEqual(actual,expected,JSON.stringify({k,face,bary}));
+      assert.ok(actual.indices.every(i=>bytes[i*6+1]>0));
+      compared++;
+    }
+  }
+  assert.ok(compared>100);
+  console.log({compared});
+});
