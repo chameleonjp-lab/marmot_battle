@@ -36,7 +36,7 @@ const WALK_BLEND_MS = 130;
 export function regripGesture(age,duration){
   const phase=Math.sin(Math.PI*clamp(age/duration));
   const arc=phase*phase;
-  return {height:19*phase+13*arc,roll:-.24*arc};
+  return {height:19*phase+24*arc,roll:-.24*arc,withdraw:8*arc};
 }
 export function recentPawEvents(match,t){
   // Paw motions consult contact history only while recovering. Each lane
@@ -146,6 +146,8 @@ export class DuelPose {
       { x: 0, z: 0 },
     ];
     this.lastPosition = 0;
+    this.stepEvents = null;
+    this.stepCursor = 0;
     this.lastMode = null;
     this.rejoinFrom = this.rejoinTo = this.finishFrom = this.introTo = null;
   }
@@ -254,6 +256,26 @@ export class DuelPose {
       z: from.z * (1 - ease(fraction)) + 6 * Math.sin(Math.PI * fraction),
     };
   }
+  trackFootsteps(match) {
+    // A throttled frame may arrive after more than one scoring window. Replay
+    // each actual movement at its match-clock timestamp; do not re-time a
+    // planted foot to the instant the renderer catches up.
+    const events=match.events;
+    if(this.stepEvents!==events){this.stepEvents=events;this.stepCursor=0;}
+    while(this.stepCursor<events.length){
+      const e=events[this.stepCursor++];
+      if(e.type!=='move')continue;
+      const position=Math.max(-8,Math.min(8,this.lastPosition+e.delta));
+      if(position===this.lastPosition)continue;
+      const feet=[this.footstep(0,e.t),this.footstep(1,e.t)];
+      this.firstFoot=feet[1].z>feet[0].z?1:0;
+      this.starts=feet;
+      this.from+=(this.to-this.from)*ease((e.t-this.stepStart)/400);
+      this.to=position*14;
+      this.stepStart=e.t;
+      this.lastPosition=position;
+    }
+  }
   apply(mode, elapsed, match, round) {
     const { clips, manifest } = this.assets;
     const fighting = mode === 'battle' || mode === 'paused';
@@ -316,15 +338,7 @@ export class DuelPose {
         frame = 149 + Math.min(89, (t - latest[0].t) * 0.17);
       } else frame += 2 * Math.sin(t / 330);
     }
-    if (fighting && this.lastPosition !== match.position) {
-      const feet = [this.footstep(0, t), this.footstep(1, t)];
-      this.firstFoot = feet[1].z > feet[0].z ? 1 : 0;
-      this.starts = feet;
-      this.from += (this.to - this.from) * ease((t - this.stepStart) / 400);
-      this.to = match.position * 14;
-      this.stepStart = t;
-      this.lastPosition = match.position;
-    }
+    if(fighting)this.trackFootsteps(match);
     const step = clamp((t - this.stepStart) / 400);
     if (fighting) shift = this.from + (this.to - this.from) * ease(step);
     else if (ending) {
@@ -453,6 +467,12 @@ export class DuelPose {
             const goal = targets['F' + letter];
             const gesture=regripGesture(motion.age,motion.duration);
             const limb=rig.limbs['F'+letter];
+            // Follow the animal's body axis, not the observer. While the paw is
+            // released, draw it back from the other torso as it lifts. Keep the
+            // authored starting/ending pose and the other three paw targets.
+            const facing=rig.actor.rotation.z;
+            goal.x-=gesture.withdraw*Math.cos(facing);
+            goal.y-=gesture.withdraw*Math.sin(facing);
             goal.z+=gesture.height;
             limb.tip.rotateY(gesture.roll);
             pin(limb,goal);

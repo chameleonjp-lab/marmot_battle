@@ -73,6 +73,29 @@ test('performance downgrade needs two slow windows and does not oscillate upward
   assert.equal(q.level,256);
 });
 
+test('density decrease is distributed across regions and stops on pause without delaying the final budget',()=>{
+  for(const [from,to] of [[768,256],[256,0]]){
+    for(const hz of [30,60,120]){
+      const q=new CoatQuality();q.level=from;
+      for(let t=0;t<5100;t+=40)q.sample(t);
+      assert.equal(q.level,to);
+      assert.equal(q.drawBudget(0),from);
+      let value=from, t=0;
+      for(;t<240;t+=1000/hz){
+        const next=q.drawBudget(1000/hz);
+        assert.ok(next<=value&&next>=to);
+        assert.ok(value-next<=Math.ceil((from-to)*1000/hz/240)+6);
+        q.reset(); // suspension resets cadence, not the displayed density.
+        assert.equal(q.drawBudget(0),next);
+        value=next;
+      }
+      assert.equal(q.drawBudget(1000/hz),to);
+      q.level=768; q.reset();
+      assert.equal(q.drawBudget(0),768);
+    }
+  }
+});
+
 test('a hit remains a short pressure pulse after the rules transition the paw to recover',async()=>{
   const {contactPressure}=await import('../src/view/coat.js');
   const m=new Match();

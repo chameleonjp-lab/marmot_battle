@@ -81,8 +81,9 @@ export function validCoat(layout,bytes,modelSha) {
       c.indices?.length===c.weights?.length && c.indices.every(i=>Number.isInteger(i)&&i>=0&&i<layout.count) &&
       c.weights.every(w=>Number.isFinite(w)&&w>=0&&w<=1) && c.bary.every(w=>Number.isFinite(w)&&w>=0&&w<=1));
 }
+const QUALITY_TRANSITION_MS=240;
 export class CoatQuality {
-  constructor() {this.level=768;this.reset();}
+  constructor() {this.level=768;this.fade=null;this.reset();}
   reset(){this.start=null;this.last=null;this.samples=[];this.window=null;this.bad=0;}
   sample(t){
     if(this.start===null)this.start=t;
@@ -94,8 +95,24 @@ export class CoatQuality {
     if(t-this.window<2000)return;
     const s=this.samples.sort((a,b)=>a-b),p95=s[Math.ceil(.95*s.length)-1];
     this.bad=p95>33?this.bad+1:0;
-    if(this.bad===2){this.level=this.level===768?256:0;this.bad=0;}
+    if(this.bad===2){
+      const from=this.level;
+      this.level=from===768?256:0;
+      if(from!==this.level)this.fade={from,target:this.level,age:0};
+      this.bad=0;
+    }
     this.samples=[];this.window=t;
+  }
+  // Cards are interleaved by anatomical region. Retire one band at a
+  // time instead of dropping a whole visible layer during the press.
+  // It is draw-only: never changes contact, game time or the undercoat.
+  drawBudget(dt){
+    const fade=this.fade;
+    if(!fade||fade.target!==this.level){this.fade=null;return this.level;}
+    fade.age=Math.min(QUALITY_TRANSITION_MS,fade.age+Math.max(0,dt));
+    if(fade.age===QUALITY_TRANSITION_MS){this.fade=null;return this.level;}
+    const removed=Math.floor((fade.from-fade.target)*fade.age/QUALITY_TRANSITION_MS/6)*6;
+    return fade.from-removed;
   }
 }
 function coatMaterial(source, load) {
@@ -656,6 +673,7 @@ export class DuelCoat {
     }
     if(mode==='battle')this.quality.sample(performance.now());
     else this.quality.reset();
-    this.actors.forEach(a=>a.drawCards(this.quality.level));
+    const budget=this.quality.drawBudget(dt);
+    this.actors.forEach(a=>a.drawCards(budget));
   }
 }

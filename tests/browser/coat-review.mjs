@@ -53,6 +53,28 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     for(let t=0;t<=13400;t+=300)q.sample(t);
     return q.level;
   };
+  window.coatTransitionProbe=()=>{
+    // Use the real renderer and timed match state; force just the slow-frame
+    // observation. Then pause with both sides still physically loaded.
+    locked=true;
+    const q=arena.coat.quality, original=q.sample, m=new Match();
+    arena.reset({freshMatch:true});
+    q.reset();
+    for(let t=0;t<=5100;t+=40)q.sample(t);
+    q.sample=()=>{};
+    const commands=[{t:0,actor:0,side:0,action:'push'},{t:0,actor:1,side:1,action:'guard'}];
+    const rows=[];
+    try{
+      for(const [mode,t] of [['battle',0],['battle',32],['battle',64],['paused',64],['paused',64],
+        ['battle',96],['battle',128],['battle',160],['battle',192],['battle',224],['battle',256]]){
+        m.advanceTo(t,t===0?commands:[]);
+        draw.call(arena,mode,t,m,0);
+        rows.push({mode,t,budgets:coatDrawnCards(),pressure:arena.coat.actors.map(a=>Math.max(...a.field.pressure)),
+          contacts:[...arena.coat.contacting]});
+      }
+      return rows;
+    }finally{q.sample=original;arena.reset({freshMatch:true});locked=false;}
+  };
   window.runCoatBenchmark=async(ms=30000,budget=768)=>{
     // Diagnostic only. Keep the camera and context fixed and replay the same
     // nine-second active excerpt repeatedly, resetting only between excerpts.
@@ -817,7 +839,17 @@ try{
       await page.clock.fastForward(300);
       const rematch=await page.evaluate(()=>coatStats().level);
       const rendered=await page.evaluate(()=>coatDrawnCards());
-      rows.push({width,height,reduced,paused,resumed,rematch,rendered});
+      const transition=await page.evaluate(()=>coatTransitionProbe());
+      assert.deepEqual(transition[0].budgets,[768,768]);
+      assert.deepEqual(transition.at(-1).budgets,[256,256]);
+      assert.ok(transition.slice(1,-1).some(r=>r.pressure.some(v=>v>0)&&r.budgets[0]>256&&r.budgets[0]<768));
+      for(let i=1;i<transition.length;i++){
+        const a=transition[i-1], b=transition[i];
+        assert.equal(b.budgets[0],b.budgets[1]);
+        assert.ok(a.budgets[0]-b.budgets[0]>=0&&a.budgets[0]-b.budgets[0]<=75);
+        if(b.mode==='paused')assert.deepEqual([a.budgets,a.pressure,a.contacts],[b.budgets,b.pressure,b.contacts]);
+      }
+      rows.push({width,height,reduced,paused,resumed,rematch,rendered,transition});
       await page.screenshot({path:dest+'/quality-rematch-'+width+'.png'});
       await page.close();
     }
