@@ -360,7 +360,12 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     });
   };
   let attribution;
-  window.enableCoatAttribution=()=>{attribution=trackCoatAttribution();};
+  window.enableCoatAttribution=()=>{
+    // A pending application frame can reach Arena.draw before the synthetic
+    // replay assigns its Match. Don't let a live frame enter the test hooks.
+    locked=true;
+    attribution=trackCoatAttribution();
+  };
   window.measureActualCoat=(key,forceControl=false)=>{
     const {renderer,scene,camera,coat}=arena, actor=coat.actors[1-(key>>1)];
     const substitute=attribution[1-(key>>1)][key%2];
@@ -727,7 +732,10 @@ try{
     const rows=[],controls=[];
     for(const [width,height] of [[402,700],[700,402]]){
       const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
-      await start(page,'full');await freezeBattle(page);await page.evaluate(()=>enableCoatAttribution());
+      await start(page,'full');await freezeBattle(page);
+      await page.evaluate(()=>{countFrozenDraws();enableCoatAttribution();});
+      await page.clock.runFor(64);
+      assert.equal(await page.evaluate(()=>frozenDraws()),0,'application frame entered the pressure fixture');
       for(const light of [false,true]){
         const response=await page.evaluate(light=>{
           captureDuel('grip',0,false,light,true,0);
