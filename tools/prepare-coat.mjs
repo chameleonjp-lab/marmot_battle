@@ -148,22 +148,33 @@ for(let f=0;f<idx.length/3;f++){
   picked[memberships[vs[0]]].push([f,Math.log(rand)/area]);
 }
 picked.forEach(list=>list.sort((a,b)=>b[1]-a[1]));
-// On this SHA-pinned GLB, these four lipside emitter triangles are outside
-// the bare-vertex mask but the *posed width* of their strands crosses the
-// strongly jaw-bound mouth detail mesh. Keep the field and original asset
-// unchanged, replacing only these four slots with unused head emitters.
-const oralCrossing=new Set([342,9403,9534,9547]);
-const replacements=picked[0].slice(128).filter(([f])=>!oralCrossing.has(f)).map(([f])=>f);
+// The root triangles here are dry-mask eligible, but the complete posed
+// strand strip crossed actual protected geometry in this pinned model.
+// Preserve density and order by replacing them with a verified emitter
+// from the same anatomical region, without changing the skin or rig.
+const sweptProtectedFaces = new Map([
+  [0, new Set([342,9403,9534,9547])], // inner mouth in head and jaw articulation
+  [3, new Set([6047])],              // left front claw during a crossed regrip
+]);
+const alternates = picked.map((list, region) => list.slice(128)
+  .map(([face])=>face).filter(face=>!sweptProtectedFaces.get(region)?.has(face)));
+const used = picked.map(()=>0);
+const armRegion = face => dominant(idx[face*3],joints,weights);
+const taken = new Set();
 const cards=[];
-let nextHead=0;
-for(let row=0;row<128;row++)for(const list of picked)if(list[row]){
+for(let row=0;row<128;row++)for(const [region,list] of picked.entries())if(list[row]){
   const face=list[row][0];
-  if(oralCrossing.has(face)){
-    if(list!==picked[0]||nextHead>=replacements.length)throw Error('Invalid posed-mouth emitter replacement');
-    cards.push(replacements[nextHead++]);
+  if(sweptProtectedFaces.get(region)?.has(face)){
+    const replacement=alternates[region].find(candidate=>!taken.has(candidate)&&
+      (region!==3||armRegion(candidate)===armRegion(face)));
+    if(replacement===undefined)throw Error('No alternate coat emitter in region '+region);
+    taken.add(replacement);
+    used[region]++;
+    cards.push(replacement);
   }else cards.push(face);
 }
-if(nextHead!==oralCrossing.size)throw Error('Pinned posed-mouth emitter set changed');
+for(const [region,excluded] of sweptProtectedFaces)
+  if(used[region]!==excluded.size)throw Error('Pinned posed emitter set changed in region '+region);
 writeFileSync(base+'coat-fields.bin',coat);
 writeFileSync(base+'coat-layout.json',JSON.stringify({version:2,sha,count,contacts,cards,protected:Array.from(protectedIds.entries()).filter(([,kind])=>kind)}));
 console.log({sha,count,tapered:tapered.length,cards:cards.length,contacts:contacts.map(c=>[c.name,c.indices.length])});

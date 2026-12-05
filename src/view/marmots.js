@@ -75,7 +75,11 @@ export class Arena {
     this.coat = assets.coat ? new DuelCoat(this.rigs,assets.coat,this.scene) : null;
     if(this.coat)this.pose.beforeCoatPin=()=>this.coat.beforePin();
   }
+  invalidateFrozenView(){
+    this.frozenView=null;
+  }
   reset({freshMatch=false}={}) {
+    this.invalidateFrozenView();
     this.pose.reset();
     this.coat?.reset();
     // The quality budget can only step down during one match. A rematch
@@ -91,9 +95,15 @@ export class Arena {
     this.h = h;
     this.renderer.setSize(w, h, false);
   }
-  draw(mode, elapsed, match, round) {
+  draw(mode, elapsed, match, round, frozen=false) {
     this.resize();
     if (!this.w || !this.h) return;
+    const freezeTime=mode==='paused'?match?.now:elapsed;
+    const previous=this.frozenView;
+    if(frozen&&previous&&previous.mode===mode&&previous.match===match&&
+       previous.round===round&&previous.time===freezeTime&&
+       previous.w===this.w&&previous.h===this.h)return;
+    this.invalidateFrozenView();
     const { stand, shift } = this.pose.apply(mode, elapsed, match, round);
     this.coat?.apply(mode,elapsed,match);
     for (const [i, shadow] of this.shadows.entries()) {
@@ -121,6 +131,7 @@ export class Arena {
     this.camera.lookAt(focus);
     this.camera.updateProjectionMatrix();
     this.renderer.render(this.scene, this.camera);
+    if(frozen)this.frozenView={mode,match,round,time:freezeTime,w:this.w,h:this.h};
   }
   project(role, bone) {
     this.rigs[role].byName[bone].getWorldPosition(point).project(this.camera);

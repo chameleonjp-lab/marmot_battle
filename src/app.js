@@ -400,6 +400,7 @@ function syncRenderClock() {
 document.addEventListener('visibilitychange', () => {
   syncRenderClock();
   if (document.hidden) interrupted();
+  else arena?.invalidateFrozenView();
 });
 $('animals').addEventListener('webglcontextlost', (e) => {
   e.preventDefault();
@@ -409,6 +410,7 @@ $('animals').addEventListener('webglcontextlost', (e) => {
 });
 $('animals').addEventListener('webglcontextrestored', () => {
   contextLost = false;
+  arena?.invalidateFrozenView();
   syncRenderClock();
   wakePrepare();
 });
@@ -509,6 +511,7 @@ function frame(now) {
     suspendedScene?.elapsed ?? (mode === 'result' ? 2150 + elapsed : elapsed),
     match,
     Math.max(0, round),
+    mode === 'paused',
   );
   if (!$('player').hidden) position($('player'), arena.project(0, 'thighL'), 0, 16);
   for (const [i, letter] of ['L', 'R'].entries()) {

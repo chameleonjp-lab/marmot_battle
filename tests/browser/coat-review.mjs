@@ -29,14 +29,14 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
       tap=performance.now();shoulder=arena.rigs[0].byName.scapulaR.quaternion.clone();
     }
   },true);
-  Arena.prototype.draw=function(mode,elapsed,match,round){
+  Arena.prototype.draw=function(mode,elapsed,match,round,frozen){
     arena=this;
     if(locked)return;
     if(phase==='fur'&&this.coat&&!this.visualOnly){
       this.visualOnly=true;
       this.coat.apply=(mode,elapsed)=>this.coat.actors.forEach(a=>a.drawCards(furBudget));
     }
-    draw.call(this,mode,elapsed,match,round);
+    draw.call(this,mode,elapsed,match,round,frozen);
     const now=performance.now();
     if(mode==='battle'){
       if(prev)intervals.push(now-prev);
@@ -44,6 +44,12 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
       prev=now;
     }else prev=0;
     if(mode!==trace.at(-1)?.mode)trace.push({mode,now,position:match?.position,result:match?.result});
+  };
+  window.countFrozenDraws=()=>{
+    const original=arena.renderer.render;
+    let count=0;
+    arena.renderer.render=function(...args){count++;return original.apply(this,args);};
+    window.frozenDraws=()=>count;
   };
   window.coatStats=()=>({active:!!arena?.coat, intervals,delay,trace,level:arena?.coat?.quality.level});
   window.coatDrawnCards=()=>arena.coat?.actors.map(a=>a.card.visible?a.card.geometry.drawRange.count/6:0)??[0,0];
@@ -636,6 +642,58 @@ try{
     assert.equal((await page.evaluate(()=>coatStats())).active,true);
     await page.screenshot({path:dest+'/context-restored-landscape.png'});
     await page.close();
+  }else if(mode==='paused-render'){
+    const rows=[];
+    for(const [width,height] of [[402,700],[700,402]]){
+      const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
+      await start(page,'full');await page.evaluate(()=>countFrozenDraws());
+      await page.locator('#start').tap();
+      await page.getByRole('button',{name:'導入を飛ばす'}).tap();
+      await page.waitForSelector('#game[data-mode=battle]');
+      await page.getByRole('button',{name:/一時停止/}).tap();
+      await page.waitForSelector('#game[data-mode=paused]');
+      const settle=async()=>{
+        await page.waitForTimeout(180);return page.evaluate(()=>frozenDraws());
+      };
+      await page.waitForFunction(()=>coatStats().trace.at(-1)?.mode==='paused');
+      const stable=await page.locator('#animals').screenshot();
+      const first=await page.evaluate(()=>frozenDraws());
+      await page.waitForTimeout(420);
+      const repeat=await page.evaluate(()=>frozenDraws());
+      assert.equal(repeat,first,'unchanged paused scene kept drawing WebGL');
+      assert.ok((await page.locator('#animals').screenshot()).equals(stable),'frozen canvas changed before rotation');
+      await page.setViewportSize({width:height,height:width});
+      await page.waitForFunction(n=>frozenDraws()>n,repeat);
+      const reframe=await settle();
+      assert.equal(reframe-repeat,1,'frozen scene did not update exactly once on rotation');
+      await page.evaluate(async()=>{
+        const c=document.querySelector('#animals'), e=c.getContext('webgl2').getExtension('WEBGL_lose_context');
+        if(!e)throw Error('context loss test needs WebGL_lose_context');
+        await new Promise(resolve=>{
+          c.addEventListener('webglcontextlost',resolve,{once:true});e.loseContext();
+        });
+        await new Promise((resolve,reject)=>{
+          const timeout=setTimeout(()=>reject(Error('no context restoration in paused-draw test')),6000);
+          c.addEventListener('webglcontextrestored',()=>{clearTimeout(timeout);resolve();},{once:true});
+          setTimeout(()=>e.restoreContext(),250);
+        });
+      });
+      await page.waitForFunction(n=>frozenDraws()>n,reframe);
+      const redraw=await settle();
+      assert.equal(redraw-reframe,1,'lost context must redraw the frozen scene');
+      await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+      await page.waitForFunction(n=>frozenDraws()>n,redraw);
+      const visible=await settle();
+      assert.equal(visible-redraw,1,'return from another tab needs a fresh frozen frame');
+      await page.getByRole('button',{name:'再開',exact:true}).tap();
+      await page.waitForSelector('#game[data-mode=battle]');
+      const resumed=await settle();
+      assert.ok(resumed>visible,'resuming play must start the animation again');
+      rows.push({width,height,repeat:repeat-first,reframe:reframe-repeat,restored:redraw-reframe,foreground:visible-redraw,resumed:resumed-visible});
+      await page.screenshot({path:dest+'/paused-render-'+width+'.png'});
+      await page.close();
+    }
+    await writeFile(dest+'/paused-render.json',JSON.stringify({revision,rows},null,2));
   }else if(mode==='start-restore'){
     const rows=[];
     for(const [width,height] of [[402,700],[700,402]])for(const cancelled of [false,true]){

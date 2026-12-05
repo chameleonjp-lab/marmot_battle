@@ -1268,3 +1268,124 @@ test('held guard return and a counter create distinct receiver reactions without
     assert.equal(pawReactionLoad(m,role,side),0);
   }
 });
+
+test('real strand strips do not cut through protected surfaces during a crossed regrip',()=>{
+  // Check full posed triangles against the skin, gloss and oral shells.
+  // The old face 6047 enters the left front claw at 217 ms in both rounds.
+  const protectedType=new Uint8Array(layout.count);
+  for(const [i,k] of layout.protected)protectedType[i]=k;
+  const v=(i,j,p)=>p[i*3+j];
+  const aabb=(p,ix)=>Array.from({length:6},(_,j)=>Math[j<3?'min':'max'](...ix.map(i=>v(i,j%3,p))));
+  const P=new Vector3(), A=new Vector3(),B=new Vector3(), C=new Vector3(), D=new Vector3(), Q=new Vector3(), F=new Vector3(), E=new Vector3();
+  function interiorSegment(p,i,j,g,k,l,m){
+    A.fromArray(g,k*3);B.fromArray(g,l*3).sub(A);C.fromArray(g,m*3).sub(A);
+    D.fromArray(p,j*3).sub(P.fromArray(p,i*3));
+    E.crossVectors(D,C);const det=B.dot(E);
+    if(Math.abs(det)<1e-8)return false;
+    P.sub(A);const u=P.dot(E)/det;
+    if(u<1e-5||u>1-1e-5)return false;
+    Q.crossVectors(P,B);const vv=D.dot(Q)/det;
+    if(vv<1e-5||u+vv>1-1e-5)return false;
+    const dist=C.dot(Q)/det;
+    return dist>1e-5&&dist<1-1e-5;
+  }
+  const overlap=(a,b,p,q)=>
+   a.some((i,k)=>interiorSegment(p,i,a[(k+1)%3],q,...b))||
+   b.some((i,k)=>interiorSegment(q,i,b[(k+1)%3],p,...a));
+  const boxCells=(b,cb)=>{
+    const k=b.map(v=>Math.floor(v/5));
+    for(let x=k[0];x<=k[3];x++)for(let y=k[1];y<=k[4];y++)for(let z=k[2];z<=k[5];z++)cb(x+':'+y+':'+z);
+  };
+  function mark(kind,body,mesh){
+    const {position}=mesh.geometry.attributes,ix=mesh.geometry.index.array;
+    const keep=[], seen=new Map();
+    for(let j=0;j<ix.length;j+=3){
+      const ids=[ix[j],ix[j+1],ix[j+2]];
+      // Explicit disconnected surfaces of the pinned details mesh: nose
+      // skin and nostrils, plus the dark mouth seam on the jaw. Do not
+      // confuse the outside of the cheek or the whiskers with the cavity.
+      const type=i=>i>=2293&&i<2884?7:i>=3510&&i<3619?8:0;
+      const q=kind==='skin'?ids.map(i=>protectedType[i]):kind==='details'?ids.map(type):[6,6,6];
+      if(!q[0]||!q.every(x=>x===q[0]))continue;
+      keep.push({ids,type:q[0]});
+      for(const i of ids)seen.set(i,1);
+    }
+    return {mesh,keep,seen};
+  }
+  function posedPart(body,s){
+   const points=new Float64Array(3*s.mesh.geometry.attributes.position.count);
+   const sample=body.sampler(s.mesh);
+   const {position}=s.mesh.geometry.attributes;
+   for(const i of s.seen.keys()){
+     if(s.mesh===body.mesh)body.vertex(i,F,body.state.getX(i));
+     else {F.fromBufferAttribute(position,i);sample.point(i,F,F.x,F.y,F.z);}
+     F.toArray(points,i*3);
+   }
+   const grid=new Map();
+   for(const t of s.keep){
+     boxCells(aabb(points,t.ids),cell=>(grid.get(cell)??grid.set(cell,[]).get(cell)).push(t));
+   }
+   return {grid,points};
+  }
+  function audit(body,parts){
+   const out=new Map(), p=body.cardP.array, n=body.card.geometry.drawRange.count/6;
+   const step=new Set();
+   for(let j=0;j<n;j++){
+     const a=j*4, corners=[a,a+1,a+2,a+3], box=aabb(p,corners), faces=[[a,a+1,a+2],[a+2,a+1,a+3]];
+     for(const {grid,points} of parts){
+      step.clear();
+      boxCells(box,cell=>{for(const q of grid.get(cell)??[])step.add(q);});
+      for(const thing of step){
+        const q=aabb(points,thing.ids);
+        if(q.slice(0,3).some((v,k)=>v>box[k+3]||q[k+3]<box[k]))continue;
+        if(!faces.some(f=>overlap(f,thing.ids,p,points)))continue;
+        const face=layout.cards[j],key=face+':'+thing.type;
+        out.set(key,{face,type:thing.type});
+      }
+     }
+   }
+   return [...out.values()];
+  }
+  const cases=[];
+  const hz=60;
+  const roles=[0,1];
+  for(const round of roles)for(const mirror of roles){
+   const p=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(p.group);
+   const c=new DuelCoat(p.rigs,{layout,bytes},scene);c.quality.sample=()=>{};p.beforeCoatPin=()=>c.beforePin();
+   const groups=c.actors.map(body=>{
+    const details=[mark('skin',body,body.mesh)];
+    body.rig.actor.traverse(o=>{
+      if(o.isSkinnedMesh&&['gloss','details'].includes(o.material?.name))details.push(mark(o.material.name,body,o));
+    });
+    assert.equal(details.length,3);
+    assert.ok(details.every(region=>region.keep.length>100));
+
+    return details;
+   });
+   let frames=0;const samples=[];
+   function draw(mode,t,m){
+    p.apply(mode,t,m,round);c.apply(mode,t,m);
+    c.actors.forEach((body,i)=>{
+     body.syncSkin();const marks=groups[i].map(o=>posedPart(body,o));
+     const rows=audit(body,marks);
+     if(rows.length>0)samples.push({mode,t,role:i,rows});
+    });
+    frames++;
+   }
+   let m=new Match(), now=-1;
+   const schedule =
+   [{t:0,actor:mirror,side:1,action:'guard'},{t:70,actor:1-mirror,side:0,action:'push'},
+   {t:80,actor:mirror,side:0,action:'regrip'},{t:160,actor:1-mirror,side:1,action:'push'},
+   {t:660,actor:mirror,side:1,action:'up'}];
+   const step=(max,fn)=>{for(let i=0;i<=max;i++)fn(Math.round(i/hz*1000));};
+   draw('intro',0,m);
+   step(25,t=>{m.advanceTo(t,schedule.filter(e=>e.t>now&&e.t<=t));now=t;draw('battle',t,m)});
+   m.advanceTo(30000);if(!m.result){m.overtime();m.advanceTo(8000);}
+   draw('finish',2135,m);
+   cases.push({round,mirror,frames,samples});
+  }
+
+  const collisions=cases.flatMap(c=>c.samples.map(sample=>({round:c.round,mirror:c.mirror,...sample})));
+  assert.equal(cases.reduce((n,c)=>n+c.frames,0),112,'missing protection replay cases');
+  assert.deepEqual(collisions,[],'rendered strand triangles crossed protected skin or a gloss shell');
+});
