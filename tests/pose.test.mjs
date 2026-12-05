@@ -176,3 +176,20 @@ test('a second scored push during a step leaves the supporting hind foot on its 
     }
   }
 });
+
+test('a regrip adds a continuous lift and roll, then returns to the original endpoint',async()=>{
+  const {regripGesture}=await import('../src/view/duel-pose.js');
+  const duration=850;
+  for(const t of [-40,0,850,900]){
+    const {height,roll}=regripGesture(t,duration);
+    assert.ok(Math.abs(height)<1e-9&&Math.abs(roll)<1e-9);
+  }
+  assert.deepEqual(regripGesture(duration/2,duration),{height:32,roll:-.24});
+  for(const t of [1,2,5,17,75,180,400]){
+    const a=regripGesture(t,duration),b=regripGesture(duration-t,duration);
+    assert.ok(Math.abs(a.height-b.height)<1e-10&&Math.abs(a.roll-b.roll)<1e-10);
+    assert.ok(a.height>0&&a.height<=32&&a.roll>=-.24&&a.roll<=0);
+  }
+  const extra=(t)=>regripGesture(t,duration).height-19*Math.sin(Math.PI*t/duration);
+  assert.ok(extra(1)<.001&&extra(849)<.001);
+});

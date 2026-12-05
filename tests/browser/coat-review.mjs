@@ -515,7 +515,7 @@ try{
           const data=await page.evaluate(([key,t])=>{
             captureDuel('grip',t,key>=2,false,true,key%2);
             if(![400,450,500,950,1100].includes(t))return null;
-            return {effort:measureEffortCue(),depth:measurePalmDepth(key)};
+            return {effort:measureEffortCue(),depth:measurePalmDepth(key),released:t===450?measurePalmDepth(key^1):null};
           },[key,t]);
           if(data)rows.push({width,height,key,t,...data});
           if(t===450||t===1100)await page.screenshot({path:dest+'/actual-'+width+'-paw'+key+'-'+t+'.png'});
@@ -524,6 +524,14 @@ try{
       await page.close();
     }
     await writeFile(dest+'/contact-depth.json',JSON.stringify({revision,rows},null,2));
+    const release=rows.filter(r=>r.t===450);
+    assert.equal(release.length,8);
+    for(const {width,key,released} of release){
+      assert.equal(released?.active,false,'released wrist unexpectedly registered contact');
+      // Renderer regression control on the reference regrip fixtures, not a
+      // substitute for identifying the action in a normal-speed video.
+      assert.ok(released.palm.visible>=40,`released paw is hidden: ${width}/${key}/${released.palm.visible}`);
+    }
     assert.ok(rows.every(r=>r.depth.palm.potential>0),'palm ID pass missing geometry');
     for(const {depth} of rows)for(const mask of [depth.palm,depth.patch].filter(Boolean)){
       const {visible,potential,frontPotential,eitherWithDepth}=mask;

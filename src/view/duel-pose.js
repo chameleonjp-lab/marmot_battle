@@ -25,6 +25,14 @@ const INTRO_END_MS = 3000;
 const INTRO_BLEND_MS = 280;
 const WALK_END_MS = 920;
 const WALK_BLEND_MS = 130;
+// A higher, gently rolled wrist makes letting go readable without moving the
+// held wrist or replacing the authored regrip. The extra excursion eases to
+// zero at both ends, so it cannot snap the wrist at contact restoration.
+export function regripGesture(age,duration){
+  const phase=Math.sin(Math.PI*clamp(age/duration));
+  const arc=phase*phase;
+  return {height:19*phase+13*arc,roll:-.24*arc};
+}
 export function recentPawEvents(match,t){
   // Paw motions consult contact history only while recovering. Each lane
   // faces opposite forepaws, so resolve the two lanes together, newest first.
@@ -304,8 +312,11 @@ export class DuelPose {
           mixArm(rig, this.assets, role, letter, motion);
           if (motion?.key === 'regrip') {
             const goal = targets['F' + letter];
-            goal.z += 19 * Math.sin(Math.PI * clamp(motion.age / 850));
-            pin(rig.limbs['F' + letter], goal);
+            const gesture=regripGesture(motion.age,motion.duration);
+            const limb=rig.limbs['F'+letter];
+            goal.z+=gesture.height;
+            limb.tip.rotateY(gesture.roll);
+            pin(limb,goal);
           }
           if (step < 1 || lean) {
             // One hind foot supports while the other takes its half of the step.
