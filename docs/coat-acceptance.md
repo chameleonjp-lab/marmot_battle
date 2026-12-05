@@ -37,3 +37,8 @@
 
 ### ハーネスからの適用
 [表示の基本](https://github.com/chameleonjp-lab/chameleonjp-browser-game-harness/blob/main/domains/visual/foundation.md) V04・V05、[動作・接触](https://github.com/chameleonjp-lab/chameleonjp-browser-game-harness/blob/main/domains/visual/motion-environment.md) H08、[性能](https://github.com/chameleonjp-lab/chameleonjp-browser-game-harness/blob/main/domains/performance.md) H19を使用。いずれも参照であり、このゲームの合格証拠ではない。確認したファイルのblob順に `32ac2fbd263a614a1c333748de49b0e846653d19`、`eb0bb43daa7bf144d2f95ee61714991d8fd5554f`。
+
+### 両掌を押された後に片側を離す反撃と、延長前の接地
+
+- 反撃後に残った掌は、最初の接触解決では有効でも、他の前足を先に合わせると相手の皮膚が動き、次の補正で上限をわずかに越えることがある。従来はその時点で追従を丸ごとやめ、保持中の掌が一瞬離れた。最初に有効だった掌は、補正量の上限と初期位置を固定したまま同じ接点へ寄せる。攻守・解放する側・2種類の姿勢を入れ替え、30/60/120 Hzの計24条件で保持距離を検証する。接触の判定基準、勝敗、カメラは変えない。
+- 延長前に先端が床へ触れた毛束は、床に沿って寝かせる。床との交差を解消するときも、皮膚の根元を動かさず、根元から先端までの長さを変えない。触れていない毛束と床から離れた毛束は元の描画を保つ。測定上の改善と通常画角で見える改善を区別する。

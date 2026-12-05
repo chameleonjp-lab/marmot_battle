@@ -9,6 +9,26 @@ const clamp=(n,lo=0,hi=1)=>Math.min(hi,Math.max(lo,n));
 const V=()=>new T.Vector3();
 const compressedFurLength=(length,compression)=>length*(1-.6*compression);
 const furNormalThickness=(length,compression)=>length*(.73-.36*compression);
+// Roll a grounded tip along the floor without shortening the strand or
+// moving its skin attachment. The tapered corners must clear the plane too.
+export function layFloorTip(tip, root, strandEdge, groomDirection){
+  if(root.z<0)return false;
+  const minTipZ=.19*Math.abs(strandEdge.z);
+  if(tip.z>=minTipZ)return false;
+  const dx=tip.x-root.x,dy=tip.y-root.y,dz=tip.z-root.z;
+  const reach=Math.hypot(dx,dy),raised=minTipZ-root.z;
+  const planar=Math.sqrt(Math.max(0,reach*reach+dz*dz-raised*raised));
+  if(reach>1e-6){
+    tip.x=root.x+dx*planar/reach;tip.y=root.y+dy*planar/reach;
+  }else{
+    const h=Math.hypot(groomDirection.x,groomDirection.y);
+    tip.x=root.x+(h>1e-6?groomDirection.x/h:1)*planar;
+    tip.y=root.y+(h>1e-6?groomDirection.y/h:0)*planar;
+  }
+  tip.z=minTipZ;
+  return true;
+}
+
 // Coalesce small clean gaps to trade at most 64 extra bytes per gap
 // for one fewer WebGL bufferSubData call. The CPU array is authoritative.
 const COAT_UPLOAD_GAP=16;
@@ -520,7 +540,7 @@ export class ActorCoat {
           if(horizontal>1e-6){edge.x*=wider/horizontal;edge.y*=wider/horizontal;}
           else{edge.x=wider;edge.y=0;}
         }
-        tip.z=Math.max(tip.z,.19*Math.abs(edge.z));
+        layFloorTip(tip,center,edge,f);
       }
       local.crossVectors(edge,x.subVectors(tip,center)).normalize();
       for(let k=0;k<4;k++){
@@ -604,13 +624,25 @@ export class DuelCoat {
       }
     }
     if(mode!=='paused')this.actors.forEach((a,i)=>{a.update(this.t,targets[i]);a.updateLoad(effort[i],dt);});
+    // The other wrist passes can move the receiver's skinned contact patch. An
+    // eligible palm must not be dropped when the target crosses the per-pass
+    // correction limit by a fraction. Preserve its full movement budget from
+    // the pre-solve palm, and aim at the bounded point on the same track.
+    const limit=LENGTH*.055;
+    const admitted=new Map();
+    for(const {role,cn,limb} of links){
+      const start=padWorld(limb);
+      if(start.distanceTo(this.actors[1-role].surface(cn,true).p)<limit)admitted.set(limb,start);
+    }
     for(let i=0;i<2;i++)for(const name of ['FR','FL'])for(const {role,cn,limb} of links){
       if(cn.name!==name)continue;
       const other=this.actors[1-role];
       const target=other.surface(cn,true).p;
       // Refuse a large visual correction if the old pose is already outside the validated range.
       const base=padWorld(limb);
-      if(base.distanceTo(target)<LENGTH*.055){
+      const origin=admitted.get(limb);
+      if(base.distanceTo(target)<limit||origin){
+        if(origin)target.sub(origin).clampLength(0,limit).add(origin);
         pin(limb,target);
         this.actors[role].syncSkin();
       }

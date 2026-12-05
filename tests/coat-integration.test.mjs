@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 import {Scene,Vector3} from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {DuelPose} from '../src/view/duel-pose.js';
-import {DuelCoat,validCoat,CoatQuality} from '../src/view/coat.js';
+import {DuelCoat,validCoat,CoatQuality,layFloorTip} from '../src/view/coat.js';
 import {LENGTH,MAX_DEPTH} from '../src/view/coat-field.js';
 import {Match} from '../src/battle/match.js';
 import {padWorld,patchWorld} from '../src/view/pose.js';
@@ -380,6 +380,29 @@ test('multiple attacks migrate and remain aligned on both actors and sides in th
     assert.equal(row.faces.length,4);
     assert.ok(row.faces.some(([,n])=>n>1));
     assert.ok(row.gapPercentL<=.8,JSON.stringify(row));
+  }
+});
+
+test('floor contact rolls only the intersecting taper forward without pulling the skin root or shortening fur',()=>{
+  for(const direction of [-1,1])for(const width of [0,.35]){
+    const root=new Vector3(7,-3,.44),edge=new Vector3(0,.15,width);
+    const raw=new Vector3(7+.62*direction,-2.72,-.91),tip=raw.clone();
+    const groom=new Vector3(direction,0,0);
+    const unchangedRoot=root.clone();
+    assert.equal(layFloorTip(tip,root,edge,groom),true);
+    assert.ok(tip.z-.19*Math.abs(edge.z)>=0);
+    assert.ok(Math.abs(tip.distanceTo(root)-raw.distanceTo(root))<1e-12);
+    assert.ok(direction*(tip.x-raw.x)>0);
+    assert.deepEqual(root,unchangedRoot);
+    assert.deepEqual(edge,new Vector3(0,.15,width));
+    const recovered=raw.clone().add(new Vector3(0,0,2));
+    const clear=recovered.clone();
+    assert.equal(layFloorTip(recovered,root,edge,groom),false);
+    assert.deepEqual(clear,recovered);
+    const boundary=new Vector3(7+.62*direction,-2.72,.19*Math.abs(edge.z)-1e-7);
+    const prior=boundary.clone();
+    assert.equal(layFloorTip(boundary,root,edge,groom),true);
+    assert.ok(boundary.distanceTo(prior)<1e-6);
   }
 });
 
@@ -810,6 +833,38 @@ test('ground clearance rejects finite below-floor tail, rim and fur data',()=>{
     assert.throws(()=>assertGroundClearance(z,{type}),new RegExp(type));
   }
   for(const z of [-GROUND_TOLERANCE,0,1])assert.doesNotThrow(()=>assertGroundClearance(z,{type:'rim'}));
+});
+
+test('after a mirrored bilateral counter every loaded palm keeps its target through repeated skin pinning',()=>{
+  const sampleHz=[30,60,120];
+  let caughtFrames=0, loadedFrames=0,counters=0, maxGap=0;
+  for(const hz of sampleHz)for(const defender of [0,1])for(const release of [0,1])for(const round of [0,1]){
+    const p=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(p.group);
+    const coat=new DuelCoat(p.rigs,{layout,bytes},scene),m=new Match();
+    coat.quality.sample=()=>{};p.beforeCoatPin=()=>coat.beforePin();
+    const commands=[0,1].flatMap(side=>[
+      {t:0,actor:defender,side,action:'guard'},
+      {t:50,actor:1-defender,side:1-side,action:'push'},
+    ]).concat({t:650,actor:defender,side:release,action:'up'});
+    for(let frame=0;frame<=Math.floor(.9*hz);frame++){
+      const t=Math.round(frame*1000/hz), from=frame?m.now:-1;
+      m.advanceTo(t,commands.filter(cmd=>cmd.t>from&&cmd.t<=t));
+      p.apply('battle',t,m,round);coat.apply('battle',t,m);
+      for(const [key,cn] of coat.active){
+        const role=key>>1, side=key%2, {mode}=m.paws[role][side];
+        if(!['push','guard','return','caught'].includes(mode))continue;
+        const pad=padWorld(coat.actors[role].rig.limbs[cn.name]);
+        const target=coat.actors[1-role].surface(cn,true).p;
+        const gap=target.distanceTo(pad);
+        maxGap=Math.max(maxGap,gap);loadedFrames++;if(mode==='caught')caughtFrames++;
+        assert.ok(gap<=LENGTH*.008,JSON.stringify({hz,defender,release,round,t,role,side,mode,face:cn.face,gap}));
+      }
+    }
+    counters+=m.events.filter(e=>e.type==='counter').length;
+  }
+  assert.equal(counters,24);
+  assert.ok(caughtFrames>24&&loadedFrames>1000);
+  console.log('Bilateral counter contact:',JSON.stringify({counters,caughtFrames,loadedFrames,maxGapPercentL:maxGap/LENGTH*100}));
 });
 
 test('mixed play and overtime keep the deformed ground surfaces clear through result',async()=>{
