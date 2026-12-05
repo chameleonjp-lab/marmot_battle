@@ -9,7 +9,7 @@ const dest=resolve(process.env.COAT_EVIDENCE??'test-results/coat');
 
 await mkdir(dest,{recursive:true});
 const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
-  import {Vector3,Scene,BufferGeometry,Float32BufferAttribute,Mesh,ShaderMaterial,WebGLRenderTarget,LinearSRGBColorSpace,FrontSide,DoubleSide} from 'three';
+  import {Vector3,Scene,BufferGeometry,Float32BufferAttribute,Mesh,ShaderMaterial,WebGLRenderTarget,LinearSRGBColorSpace,SRGBColorSpace,FrontSide,DoubleSide} from 'three';
   import {contactPatch} from './src/view/coat-surface.js';
   import {contactPressure} from './src/view/coat.js';
   import {Arena} from './src/view/marmots.js';
@@ -357,6 +357,31 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     });
     return {time:2120,rows,quality:arena.coat.quality.level};
   };
+  window.groundFramePng=()=>{
+    // Read the same frozen pose from the renderer, not Chromium's compositor:
+    // screenshot retries can wait on real animation frames under a paused clock.
+    const {renderer,scene,camera,canvas}=arena;
+    const {width,height}=canvas;
+    if(!width||!height)throw Error('Empty finish render');
+    const target=new WebGLRenderTarget(width,height,{samples:Math.min(4,renderer.capabilities.maxSamples)});
+    target.texture.colorSpace=SRGBColorSpace;
+    const saved=renderer.getRenderTarget(),rgba=new Uint8Array(width*height*4);
+    try{
+      renderer.setRenderTarget(target);renderer.render(scene,camera);
+      renderer.readRenderTargetPixels(target,0,0,width,height,rgba);
+    }finally{renderer.setRenderTarget(saved);target.dispose();}
+    const layer=document.createElement('canvas');layer.width=width;layer.height=height;
+    const desk=layer.getContext('2d'),frame=desk.createImageData(width,height);
+    const stride=width*4;
+    for(let j=0;j<height;j++)frame.data.set(rgba.subarray(j*stride,(j+1)*stride),(height-1-j)*stride);
+    const visible=rgba.reduce((n,e,i)=>n+(i%4===3&&e>0),0);
+    if(visible<width*height*.005)throw Error('Finish target rendered no marmot pixels');
+    desk.putImageData(frame,0,0);
+    const output=document.createElement('canvas');output.width=width;output.height=height;
+    const ctx=output.getContext('2d'),ground=document.querySelector('#land');
+    ctx.drawImage(ground,0,0,width,height);ctx.drawImage(layer,0,0);
+    return {png:output.toDataURL('image/png').split(',')[1],width,height,visible};
+  };
   window.checkCoatUpload=()=>{
     locked=true;
     const {renderer,scene,camera,coat}=arena;
@@ -625,13 +650,11 @@ try{
       const data=await page.evaluate(()=>captureGroundFinish());
       assert.equal(data.quality,768);
       assert.ok(data.rows.every(r=>r.samples>600&&r.min>=-1e-4),'tip plane crossing: '+JSON.stringify(data));
-      // The scene is frozen under a fake clock. An element screenshot waits
-      // for animation frames to prove stability and may never get one.
-      const box=await page.locator('#field').boundingBox();
-      assert.ok(box&&box.x>=0&&box.y>=0&&box.width>0&&box.height>0&&
-        box.x+box.width<=width+.1&&box.y+box.height<=height+.1,JSON.stringify(box));
-      await page.screenshot({clip:box,path:dest+'/ground-finish-'+width+'.png'});
-      rows.push({width,height,...data});await page.close();
+      const {png,...frame}=await page.evaluate(()=>groundFramePng());
+      const compressed=Buffer.from(png,'base64');
+      assert.ok(compressed.length>1000 && compressed.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])));
+      await writeFile(dest+'/ground-finish-'+width+'.png',compressed);
+      rows.push({width,height,...data,frame});await page.close();
     }
     await writeFile(dest+'/ground-finish.json',JSON.stringify({revision,rows},null,2));
   }else if(mode==='restore'){
