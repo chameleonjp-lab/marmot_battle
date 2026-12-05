@@ -25,6 +25,21 @@ const INTRO_END_MS = 3000;
 const INTRO_BLEND_MS = 280;
 const WALK_END_MS = 920;
 const WALK_BLEND_MS = 130;
+export function recentPawEvents(match,t){
+  // Paw motions consult contact history only while recovering. Each lane
+  // faces opposite forepaws, so resolve the two lanes together, newest first.
+  let left=match.paws[0][0].mode==='recover'||match.paws[1][1].mode==='recover';
+  let right=match.paws[0][1].mode==='recover'||match.paws[1][0].mode==='recover';
+  const found=[undefined,undefined];
+  for(let i=match.events.length-1;i>=0&&(left||right);i--){
+    const e=match.events[i];
+    if(t-e.t>=420)break;
+    if(e.type!=='counter'&&e.type!=='hit'&&e.type!=='clash'&&e.type!=='block')continue;
+    if(e.contact===0&&left){found[0]=e;left=false;}
+    else if(e.contact===1&&right){found[1]=e;right=false;}
+  }
+  return found;
+}
 export class DuelPose {
   constructor(assets) {
     this.assets = assets;
@@ -97,6 +112,7 @@ export class DuelPose {
     const { clips, manifest } = this.assets;
     const fighting = mode === 'battle' || mode === 'paused';
     const t = match?.now ?? 0;
+    const recoveryEvents=fighting?recentPawEvents(match,t):null;
     const baseClip = round % 2 ? 'low' : 'standard';
     let id = baseClip,
       frame = heldFrame(manifest.clips[id]) + 12;
@@ -273,10 +289,7 @@ export class DuelPose {
         for (const name of names) padWorld(rig.limbs[name], targets[name]);
         const motions = [0, 1].map((side) => {
           const contact = role === 0 ? side : 1 - side;
-          const event = match.events.findLast(
-            (e) => e.contact === contact && ['counter', 'hit', 'clash', 'block'].includes(e.type),
-          );
-          return pawMotion(match.paws[role][side], event, t, role);
+          return pawMotion(match.paws[role][side], recoveryEvents[contact], t, role);
         });
         const lean =
           motions.reduce(

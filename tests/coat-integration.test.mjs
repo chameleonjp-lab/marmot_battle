@@ -916,3 +916,34 @@ test('cached pressure topology exactly preserves ordered indices and weights at 
   assert.ok(compared>100);
   console.log({compared});
 });
+
+test('recovering paw lookup preserves legacy motion at overlapping inputs and cutoff',async()=>{
+  const {recentPawEvents}=await import('../src/view/duel-pose.js');
+  const {pawMotion}=await import('../src/view/pose.js');
+  const m=new Match();
+  const actions=[
+    {actor:0,side:0,action:'push',t:0},{actor:1,side:1,action:'push',t:0},
+    {actor:0,side:1,action:'push',t:140},{actor:1,side:0,action:'guard',t:300},
+    {actor:1,side:0,action:'up',t:700},{actor:0,side:0,action:'regrip',t:1350}
+  ];
+  const assertMotions=()=>{
+    const events=recentPawEvents(m,m.now);
+    for(const role of [0,1])for(const side of [0,1]){
+      const lane=role===0?side:1-side, paw=m.paws[role][side];
+      const legacy=m.events.findLast(e=>e.contact===lane&&['counter','hit','clash','block'].includes(e.type));
+      assert.deepEqual(pawMotion(paw,events[lane],m.now,role),pawMotion(paw,legacy,m.now,role));
+    }
+  };
+  for(let t=0;t<=2300;t++) {
+    m.advanceTo(t,actions.filter(x=>x.t===t));
+    assertMotions();
+  }
+  m.events=[
+    {t:500,actor:0,type:'clash',contact:0},
+    {t:500,actor:1,type:'counter',contact:0},
+    {t:500,actor:0,type:'block',contact:1},
+    {t:500,actor:null,type:'move',contact:null},
+  ];
+  for(const row of m.paws)for(const p of row)Object.assign(p,{mode:'recover',since:500,due:1150});
+  for(const t of [500,919,920,921]){m.now=t;assertMotions();}
+});
