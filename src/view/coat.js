@@ -161,7 +161,7 @@ export class ActorCoat {
     mesh.geometry.setAttribute('coatState',this.state);
     const groom=new Float32Array(count*3), arms=new Float32Array(count*2);
     const sleeve=mesh.skeleton.bones.map(b=>/^(?:A_)?(scapula|upper|forearm|palm)([LR])$/.exec(b.name));
-    this.floor=[];this.tailSurface=new Map();this.forearmSurface=new Map([['FL',new Map()],['FR',new Map()]]);this.soles=new Map(['FL','FR','HL','HR'].map(n=>[n,[]]));
+    this.floor=[];this.tailSurface=new Map();this.forearmSurface=new Map([['FL',new Map()],['FR',new Map()]]);this.soles=new Map(['FL','FR','HL','HR'].map(n=>[n,new Map()]));
     rig.actor.traverse(o=>{
       if(!o.isSkinnedMesh)return;
       const {position,normal,skinIndex,skinWeight}=o.geometry.attributes;
@@ -187,7 +187,11 @@ export class ActorCoat {
         const side=match[3]??((match[1]==='palm'?'F':'H')+match[2]);
         // Dense plantar samples and the lowest original rim matter more than
         // the single theoretical pad point; an exposed claw is never groomed.
-        if(i%3===0||position.getZ(i)<3)this.soles.get(side).push([o,i]);
+        if(i%3===0||position.getZ(i)<3){
+          const set=this.soles.get(side);
+          if(!set.has(o))set.set(o,[]);
+          set.get(o).push(i);
+        }
       }
     });
     const p=mesh.geometry.attributes.position, normals=mesh.geometry.attributes.normal;
@@ -318,8 +322,11 @@ export class ActorCoat {
   }
   soleZ(name){
     let z=Infinity;
-    for(const [mesh,i] of this.soles.get(name)){
-      z=Math.min(z,this.sampler(mesh).z(i));
+    for(const [mesh,vertices] of this.soles.get(name)){
+      // All vertices use the same pose and matrix table. Resolve the
+      // sampler once per mesh, not inside each sole clearance trial.
+      const skin=this.sampler(mesh);
+      z=Math.min(z,skin.minZ(vertices));
     }
     return z;
   }
@@ -374,7 +381,7 @@ export class ActorCoat {
         let value=Infinity;
         for(const [mesh,vertices] of parts){
           const skin=this.sampler(mesh);
-          for(const i of vertices)value=Math.min(value,skin.z(i));
+          value=Math.min(value,skin.minZ(vertices));
         }
         return value;
       };
@@ -413,7 +420,7 @@ export class ActorCoat {
     let min=Infinity;
     for(const [mesh,vertices] of this.tailSurface){
       const sampler=this.sampler(mesh);
-      for(const i of vertices)min=Math.min(min,sampler.z(i));
+      min=Math.min(min,sampler.minZ(vertices));
     }
     return min;
   }

@@ -12,6 +12,12 @@ export class CoatSkin {
     this.left=new Matrix4();
     this.right=new Matrix4();
     this.temp=new Matrix4();
+    // The original GLB supplies tightly packed, unnormalised positions
+    // and joint weights. Keep the accessor path for other layouts.
+    const packed=a=>a.isBufferAttribute&&!a.isInterleavedBufferAttribute&&!a.normalized;
+    this.raw=packed(this.position)&&packed(this.weight)&&packed(this.index)&&
+      this.position.itemSize===3&&this.weight.itemSize===4&&this.index.itemSize===4
+      ?{p:this.position.array,w:this.weight.array,j:this.index.array}:null;
     this.stamp=-1;
   }
   update(stamp){
@@ -41,6 +47,28 @@ export class CoatSkin {
       oz+=w*(x*matrix[m+8]+y*matrix[m+9]+z*matrix[m+10]+(direction?0:matrix[m+11]));
     }
     return out.set(ox,oy,oz);
+  }
+  minZ(indices){
+    const raw=this.raw;
+    if(!raw){
+      let min=Infinity;
+      for(const i of indices)min=Math.min(min,this.z(i));
+      return min;
+    }
+    const {p,w,j}=raw, {matrix}=this;
+    let min=Infinity;
+    for(const i of indices){
+      const q=i*3, base=i*4, x=p[q],y=p[q+1],z=p[q+2];
+      let value=0;
+      for(let k=base;k<base+4;k++){
+        const weight=w[k];
+        if(!weight)continue;
+        const m=j[k]*12+8;
+        value+=weight*(x*matrix[m]+y*matrix[m+1]+z*matrix[m+2]+matrix[m+3]);
+      }
+      min=Math.min(min,value);
+    }
+    return min;
   }
   z(i){
     const {position,weight,index,matrix}=this;

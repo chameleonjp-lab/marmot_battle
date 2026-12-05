@@ -443,7 +443,10 @@ test('batched coat sampling matches native Three skinning after two independent 
       a.rig.actor.traverse(mesh=>{
         if(!mesh.isSkinnedMesh)return;
         const {position,normal}=mesh.geometry.attributes;
+        const samples=[];
+        const skin=a.sampler(mesh);
         for(let i=role;i<position.count;i+=31){
+          samples.push(i);
           const point=new Vector3().fromBufferAttribute(position,i);
           const native=mesh.applyBoneTransform(i,point.clone()).applyMatrix4(mesh.matrixWorld);
           assert.ok(a.sampler(mesh).point(i,new Vector3(),point.x,point.y,point.z).distanceTo(native)<2e-5);
@@ -453,6 +456,16 @@ test('batched coat sampling matches native Three skinning after two independent 
           const pressed=mesh.applyBoneTransform(i,shifted).applyMatrix4(mesh.matrixWorld);
           assert.ok(a.vertex(i,new Vector3(),.53).distanceTo(pressed)<2e-5);
         }
+        const expected=samples.reduce((min,i)=>Math.min(min,skin.z(i)),Infinity);
+        assert.equal(skin.minZ(samples),expected);
+        assert.equal(skin.minZ([]),Infinity);
+        const packed=skin.raw;
+        try{
+          // Other accessors can be normalised or interleaved. Verify that
+          // the generic path agrees without trusting packed storage.
+          skin.raw=null;
+          assert.equal(skin.minZ(samples),expected);
+        }finally{skin.raw=packed;}
       });
     }
   }
@@ -1205,5 +1218,25 @@ test('a fresh hit or clash takes precedence over an expired guard history',()=>{
       {actor:role,side,action:'push',t:800}]);
     assert.equal(clash.events.at(-1).type,'clash');
     assert.equal(unopposedGuardRelease(clash,role,side),false);
+  }
+});
+test('held guard return and a counter create distinct receiver reactions without assigning a second lane',async ()=>{
+  const {pawReactionLoad}=await import('../src/view/duel-pose.js');
+  for(const role of [0,1])for(const side of [0,1]){
+    const m=new Match(),a=1-role;
+    const commands=[{t:0,actor:role,side,action:'guard'},{t:50,actor:a,side:1-side,action:'push'}];
+    m.advanceTo(540,commands);
+    assert.equal(pawReactionLoad(m,role,side),0); // a passive guard is not a shove
+    assert.ok(pawReactionLoad(m,a,1-side)>.9);
+    m.advanceTo(550);
+    assert.equal(pawReactionLoad(m,role,side),.22); // one loaded return lane
+    assert.equal(pawReactionLoad(m,a,1-side),0);
+    m.advanceTo(650,[{t:650,actor:role,side,action:'up'}]);
+    assert.equal(pawReactionLoad(m,role,side),.62); // the actual counter's pulse only
+    assert.equal(pawReactionLoad(m,a,1-side),0);
+    assert.equal(pawReactionLoad(m,role,1-side),0);
+    assert.equal(pawReactionLoad(m,a,side),0);
+    m.advanceTo(740);
+    assert.equal(pawReactionLoad(m,role,side),0);
   }
 });

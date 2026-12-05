@@ -55,6 +55,17 @@ export function recentPawEvents(match,t){
 }
 // Identify a genuine relaxation from existing game events, not a screenshot
 // or previously rendered frame. An opponent's hit or a clash owns its clip.
+// Camera-readable receiver motion should follow the actual contact load,
+// including a controlled hold and the distinct short impact on release.
+// A caught paw, passive guard and plain recovery never look like a shove.
+export function pawReactionLoad(match,role,side){
+  const mode=match.paws[role][side].mode;
+  if(mode==='guard'||mode==='caught'||mode==='free'||mode==='regrip')return 0;
+  const pressure=contactPressure(match,role,side);
+  if(mode==='return')return .22;
+  if(mode==='push')return clamp((pressure-.15)/.7);
+  return pressure===1?.62:0;
+}
 export function unopposedGuardRelease(match,role,side){
   const paw=match.paws[role][side], lane=role===0?side:1-side;
   if(paw.mode!=='recover'||match.now-paw.since>=RELEASE_ARC_MS)return false;
@@ -181,9 +192,10 @@ export class DuelPose {
     const load=this.loadByPaw;
     for(const [role,rig] of this.rigs.entries())for(const [side,name] of foreNames.entries()){
       const index=role*2+side;
-      const close=match.paws[role][side].mode==='push'&&
-        padWorld(rig.limbs[name],this.loadPoint).distanceToSquared(this.targets[role][name])<4;
-      const target=close?clamp((contactPressure(match,role,side)-.15)/.7):0;
+      const loadOnThisPaw=pawReactionLoad(match,role,side);
+      const target=loadOnThisPaw&&
+        padWorld(rig.limbs[name],this.loadPoint).distanceToSquared(this.targets[role][name])<4
+        ?loadOnThisPaw:0;
       const previous=load[index];
       const weight=target+(previous-target)*2**(-dt/(target>previous?36:86));
       load[index]=weight<.0001?0:weight;
@@ -204,7 +216,7 @@ export class DuelPose {
       head.parent.getWorldQuaternion(this.responseBasis).invert();
       away.applyQuaternion(this.responseBasis);
       head.quaternion.premultiply(this.responseRotation.setFromAxisAngle(away,.2*strongest));
-      head.rotateX(.06*(left-right)*(role===0?1:-1));
+      head.rotateX(.095*(left-right)*(role===0?1:-1));
       this.headAfter.copy(this.headAnchor).applyQuaternion(head.quaternion);
       head.position.add(this.headBefore).sub(this.headAfter);
     }
