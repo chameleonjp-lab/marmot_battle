@@ -563,7 +563,12 @@ try{
       const data=await page.evaluate(()=>captureGroundFinish());
       assert.equal(data.quality,768);
       assert.ok(data.rows.every(r=>r.samples>600&&r.min>=-1e-4),'tip plane crossing: '+JSON.stringify(data));
-      await page.locator('#field').screenshot({path:dest+'/ground-finish-'+width+'.png'});
+      // The scene is frozen under a fake clock. An element screenshot waits
+      // for animation frames to prove stability and may never get one.
+      const box=await page.locator('#field').boundingBox();
+      assert.ok(box&&box.x>=0&&box.y>=0&&box.width>0&&box.height>0&&
+        box.x+box.width<=width+.1&&box.y+box.height<=height+.1,JSON.stringify(box));
+      await page.screenshot({clip:box,path:dest+'/ground-finish-'+width+'.png'});
       rows.push({width,height,...data});await page.close();
     }
     await writeFile(dest+'/ground-finish.json',JSON.stringify({revision,rows},null,2));
@@ -594,12 +599,19 @@ try{
     for(const [width,height,cause] of [[402,700,'context'],[700,402,'context'],[402,700,'hidden'],[700,402,'hidden']]){
       const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
       await start(page,'full');
-      await freezeBattle(page);
+      // Install and freeze before the round origin is read. Freezing after
+      // Start leaks browser/driver delays into a timed two-guard fixture.
+      const fixtureClock=new Date('2026-12-04T14:00:00Z');
+      await page.clock.install({time:fixtureClock});
+      await page.clock.pauseAt(new Date(fixtureClock.valueOf()+2000));
+      await page.locator('#start').dispatchEvent('click');
+      await page.getByRole('button',{name:'導入を飛ばす'}).dispatchEvent('click');
+      await page.waitForSelector('#game[data-mode=battle]');
       const gameMode=()=>page.locator('#game').getAttribute('data-mode');
       const guards=page.locator('#pads button[data-action=guard]');
       const pressed=()=>guards.evaluateAll(bs=>bs.map(b=>b.getAttribute('aria-pressed')==='true'));
       const pointer=(type,id,side)=>guards.nth(side).dispatchEvent(type,{pointerId:id,button:0,pointerType:'touch'}, {timeout:2000});
-      await page.clock.fastForward(820);
+      await page.clock.fastForward(120);
       await pointer('pointerdown',11,0);
       await pointer('pointerdown',12,1);
       await page.clock.runFor(80);
