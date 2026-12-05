@@ -19,7 +19,40 @@ const playCases=['full-match-rematch','two-finger-input','overtime','pause-resum
   'app-switch','orientation','webgl-recovery'];
 const touchCases=['regrip-while-held','dual-press-single-release','swap-attacker',
   'continuous-slide','recoil-recontact'];
-const visiblyReleases=new Set(['regrip-while-held','dual-press-single-release']);
+const visiblyReleases=new Set(['regrip-while-held','dual-press-single-release','recoil-recontact']);
+// The checker verifies an explicit review record, not the footage itself.
+// Requiring the relevant times and palms prevents a generic "visible" flag
+// from being used for a slide, a recontact or a two-paw sequence.
+const touchTimeline={
+  'regrip-while-held':['hold','detach','keep-holding','recontact'],
+  'dual-press-single-release':['hold-first','hold-second','detach','keep-holding'],
+  'swap-attacker':['first-press','second-press'],
+  'continuous-slide':['slide-start','slide-end'],
+  'recoil-recontact':['press','detach','recontact'],
+};
+function touchWitnesses(row,head){
+  const phases=touchTimeline[row.case], hits=row.observations;
+  if(row.directionVisible!==true||!positive(row.clipDurationMs)||!phases||
+    !Array.isArray(hits)||hits.length!==phases.length)return false;
+  const union=new Set();
+  for(const [i,h] of hits.entries()){
+    if(!record(h,head)||h.url!==row.url||h.phase!==phases[i]||
+      !row.palms.includes(h.palm)||h.visible!==true||!nonnegative(h.ms)||h.ms>row.clipDurationMs)return false;
+    const simultaneous=row.case==='dual-press-single-release'&&i===1;
+    if(i>0&&(simultaneous?h.ms!==hits[i-1].ms:h.ms<=hits[i-1].ms))return false;
+    union.add(h.palm);
+  }
+  if(union.size!==row.palms.length)return false;
+  const same=(a,b)=>hits[a].palm===hits[b].palm;
+  if(row.case==='regrip-while-held')return row.recontactVisible===true&&same(0,2)&&same(1,3)&&!same(0,1);
+  if(row.case==='dual-press-single-release')
+    return !same(0,1)&&!same(2,3)&&union.size===2;
+  if(row.case==='swap-attacker')return hits[0].palm[0]!==hits[1].palm[0];
+  if(row.case==='continuous-slide')return same(0,1);
+  if(row.case==='recoil-recontact')return row.recontactVisible===true&&same(0,1)&&same(1,2);
+  return false;
+}
+
 
 // These are scope declarations backed by actual files, not an image judge.
 // A single success sentence or a diagnostic zoom cannot stand for an entire gate.
@@ -46,9 +79,10 @@ function coverageBlockers(gate,row,head) {
         (visiblyReleases.has(r.case)&&r.releaseVisible!==true)||
         !Array.isArray(r.palms)||!r.palms.length||new Set(r.palms).size!==r.palms.length||
         r.palms.some(x=>!palms.includes(x)))return false;
+      if(!touchWitnesses(r,head))return false;
       r.palms.forEach(p=>covered.add(p));
       return true;
-    })||covered.size!==4)return ['G2 requires all five normal-view motion cases and four observed palms'];
+    })||covered.size!==4)return ['G2 requires all five normal-view motion cases, their timed touch observations, and four observed palms'];
   }
   if(gate==='G3'&&!checkedCases(c?.poses,poses,head,r=>r.floorContactReviewed===true))
     return ['G3 requires eight distinct poses with ground contact reviewed'];
@@ -133,7 +167,7 @@ export function blockers(pr, receipt, verification) {
   const reasons=[];
   if(pr.state!=='open'||pr.merged!==false||pr.draft!==true||pr.number!==4||
      pr.url!=='https://github.com/'+repo+'/pull/4')reasons.push('not the intended open Draft PR #4');
-  if(receipt?.version!==4||receipt.sha!==head)reasons.push('v4 acceptance receipt does not match PR head');
+  if(receipt?.version!==5||receipt.sha!==head)reasons.push('v5 acceptance receipt does not match PR head');
   if(verification?.sha!==head||verification.check!=='verify-coat'||verification.conclusion!=='success'||
      !/^https:\/\/github\.com\/chameleonjp-lab\/marmot_battle\/actions\/runs\/\d+(?:\/job\/\d+)?$/.test(verification.url??''))
     reasons.push('no successful verify-coat check for PR head');
