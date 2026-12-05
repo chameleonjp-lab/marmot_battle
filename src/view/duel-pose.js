@@ -50,6 +50,33 @@ export function recentPawEvents(match,t){
   }
   return found;
 }
+const start=new T.Vector3(),middle=new T.Vector3(),axis=new T.Vector3(),palmSide=new T.Vector3(),up=new T.Vector3();
+const parent=new T.Quaternion(),bend=new T.Quaternion();
+// Reuse the articulated joints, leave the wrist and pad planted while the
+// toes relax. Direction follows the pad's under-side, not the world axes.
+function curlReleasedDigits(rig,name,age){
+  if(age<=0||age>=280)return;
+  const weight=Math.sin(Math.PI*age/280)**2;
+  const limb=rig.limbs[name];
+  limb.tip.getWorldPosition(start);
+  palmSide.copy(limb.pad);
+  limb.tip.localToWorld(palmSide).sub(start).normalize();
+  for(let i=1;i<=4;i++){
+    const a=rig.byName[name+'digit'+i+'a'],b=rig.byName[name+'digit'+i+'b'];
+    a.getWorldPosition(start);b.getWorldPosition(middle);
+    up.subVectors(middle,start).normalize();
+    axis.crossVectors(up,palmSide);
+    if(axis.lengthSq()<1e-6)continue;
+    axis.normalize();
+    a.parent.getWorldQuaternion(parent).invert();
+    a.quaternion.premultiply(bend.setFromAxisAngle(axis.applyQuaternion(parent),weight*.30));
+    // Curve the terminal joints by a smaller amount in the same active plane.
+    a.getWorldQuaternion(parent).invert();
+    axis.crossVectors(up,palmSide).normalize().applyQuaternion(parent);
+    b.quaternion.premultiply(bend.setFromAxisAngle(axis,weight*.14));
+  }
+}
+
 export class DuelPose {
   constructor(assets) {
     this.assets = assets;
@@ -154,6 +181,9 @@ export class DuelPose {
       this.headAfter.copy(this.headAnchor).applyQuaternion(head.quaternion);
       head.position.add(this.headBefore).sub(this.headAfter);
     }
+  }
+  showReleaseGesture(rig,name,age) {
+    curlReleasedDigits(rig,name,age);
   }
   neutralPose(clip, frame) {
     this.rigs.forEach((rig,role)=>rig.byName.head.position.copy(this.headRest[role]));
@@ -390,6 +420,12 @@ export class DuelPose {
       this.beforeCoatPin?.();
       this.pinPalms(match);
       this.showReceivedLoad(match,mode==='paused');
+      for(const [role,rig] of this.rigs.entries())for(const [side,name] of foreNames.entries()){
+        const paw=match.paws[role][side];
+        const lane=role===0?side:1-side, impact=recoveryEvents[lane];
+        if(paw.mode==='recover'&&impact?.type==='counter'&&impact.actor===role&&impact.t===paw.since)
+          this.showReleaseGesture(rig,name,t-paw.since);
+      }
     } else if (mode === 'regroup') {
       if (this.rejoinFrom && elapsed < REJOIN_IN_MS) this.blendTo(this.rejoinFrom, 1 - ease(elapsed / REJOIN_IN_MS));
       if (this.rejoinTo && elapsed > REJOIN_MS - REJOIN_OUT_MS)

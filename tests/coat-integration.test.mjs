@@ -1059,3 +1059,32 @@ test('receiver response follows only the loaded paw and stops on pause or rematc
     pose.reset();assert.ok(pose.loadByPaw.every(v=>v===0));
   }
 });
+
+test('a successful single-side counter curls only the releasing digits without moving either pad',()=>{
+  for(const defender of [0,1])for(const side of [0,1]){
+    const a=new DuelPose({template,manifest,clips}), b=new DuelPose({template,manifest,clips});
+    b.showReleaseGesture=()=>{};
+    const scene=new Scene();scene.add(a.group,b.group);
+    const m=new Match(), attacker=1-defender;
+    const commands=[0,1].flatMap(k=>[{t:0,actor:defender,side:k,action:'guard'},
+      {t:50,actor:attacker,side:1-k,action:'push'}]);
+    commands.push({t:650,actor:defender,side,action:'up'});
+    const selected=side===0?'FL':'FR',other=side===0?'FR':'FL';
+    let checked=0,prev=-1;
+    for(let t=0;t<=1050;t+=10){
+      m.advanceTo(t,commands.filter(x=>x.t>prev&&x.t<=t));prev=t;
+      a.apply('battle',t,m,0);b.apply('battle',t,m,0);
+      for(const role of [0,1])for(const key of ['FL','FR']){
+        const limbA=a.rigs[role].limbs[key],limbB=b.rigs[role].limbs[key];
+        assert.ok(padWorld(limbA).distanceTo(padWorld(limbB))<1e-6); // no mechanical changes
+        const aa=a.rigs[role].byName[key+'digit2a'].quaternion.toArray();
+        const bb=b.rigs[role].byName[key+'digit2a'].quaternion.toArray();
+        if(role===defender&&key===selected&&t>650&&t<930){
+          assert.notDeepEqual(aa,bb);checked++;
+        }else assert.deepEqual(aa,bb);
+      }
+      if(t===790){assert.equal(m.paws[defender][side].mode,'recover');assert.equal(m.paws[defender][1-side].mode,'return');}
+    }
+    assert.equal(checked,27);
+  }
+});
