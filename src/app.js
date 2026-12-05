@@ -274,8 +274,11 @@ function pause() {
   audio.stop();
   change('paused');
 }
+function inputSuspended() {
+  return document.hidden || contextLost;
+}
 function resume() {
-  if (mode !== 'paused' || document.hidden || contextLost) return;
+  if (mode !== 'paused' || inputSuspended()) return;
   if (suspendedScene) {
     const { scene, elapsed } = suspendedScene;
     suspendedScene = null;
@@ -332,7 +335,7 @@ function up(id, time) {
 }
 $('pads').addEventListener('pointerdown', (e) => {
   const b = e.target.closest('button');
-  if (!b || b.disabled || e.button !== 0) return;
+  if (!b || b.disabled || e.button !== 0 || inputSuspended()) return;
   e.preventDefault();
   try {
     b.setPointerCapture(e.pointerId);
@@ -360,6 +363,7 @@ window.addEventListener('keydown', (e) => {
   const mapping = keys[e.code];
   if (!mapping) return;
   e.preventDefault();
+  if (inputSuspended()) return;
   down(boxes[mapping[0]].querySelector('[data-action=' + mapping[1] + ']'), e.code, e.timeStamp);
 });
 window.addEventListener('keyup', (e) => {

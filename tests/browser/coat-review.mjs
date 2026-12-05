@@ -579,6 +579,69 @@ try{
     assert.equal((await page.evaluate(()=>coatStats())).active,true);
     await page.screenshot({path:dest+'/context-restored-landscape.png'});
     await page.close();
+  }else if(mode==='guard-restore'){
+    const rows=[];
+    for(const [width,height,cause] of [[402,700,'context'],[700,402,'context'],[402,700,'hidden'],[700,402,'hidden']]){
+      const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
+      await start(page,'full');
+      await freezeBattle(page);
+      const gameMode=()=>page.locator('#game').getAttribute('data-mode');
+      const guards=page.locator('#pads button[data-action=guard]');
+      const pressed=()=>guards.evaluateAll(bs=>bs.map(b=>b.getAttribute('aria-pressed')==='true'));
+      const pointer=(type,id,side)=>guards.nth(side).dispatchEvent(type,{pointerId:id,button:0,pointerType:'touch'}, {timeout:2000});
+      await page.clock.fastForward(820);
+      await pointer('pointerdown',11,0);
+      await pointer('pointerdown',12,1);
+      await page.clock.runFor(80);
+      assert.deepEqual(await pressed(),[true,true]);
+      if(cause==='context'){
+        await page.evaluate(async()=>{
+          const canvas=document.querySelector('#animals'),ext=canvas.getContext('webgl2').getExtension('WEBGL_lose_context');
+          if(!ext)throw Error('WEBGL_lose_context unavailable');
+          window.restoreGuardGL=()=>new Promise(resolve=>{
+            canvas.addEventListener('webglcontextrestored',()=>resolve(),{once:true});ext.restoreContext();
+          });
+          await new Promise(resolve=>{
+            canvas.addEventListener('webglcontextlost',()=>resolve(),{once:true});ext.loseContext();
+          });
+        });
+      }else await page.evaluate(()=>{
+        Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      assert.equal(await gameMode(),'paused');
+      assert.deepEqual(await pressed(),[false,false]);
+      const clock=await page.locator('#time').innerText();
+      await pointer('pointerdown',13,0);
+      await page.keyboard.down('l');
+      await page.clock.fastForward(12000);
+      const during=await pressed();
+      assert.equal(await gameMode(),'paused');
+      assert.equal(await page.locator('#time').innerText(),clock);
+      if(cause==='context')await page.evaluate(()=>restoreGuardGL());
+      else await page.evaluate(()=>{
+        delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));
+      });
+      // Contacts begun while rendering was suspended do not count as a new hold.
+      // Cancellation of an ignored input after recovery must not clear a valid hold.
+      await pointer('pointerdown',16,1);
+      const first=await pressed();
+      await pointer('pointercancel',13,0);
+      assert.equal(await gameMode(),'paused');
+      await pointer('pointerdown',15,0);
+      const resumed=await gameMode();
+      await page.keyboard.up('l');
+      await pointer('pointerup',15,0);
+      await page.clock.runFor(32);
+      const released=await pressed();
+      rows.push({width,height,cause,clock,during,first,resumed,released});
+      await writeFile(dest+'/guard-restore.json',JSON.stringify({revision,rows},null,2));
+      assert.deepEqual(during,[false,false],JSON.stringify(rows.at(-1)));
+      assert.deepEqual(first,[false,true],JSON.stringify(rows.at(-1)));
+      assert.equal(resumed,'battle',JSON.stringify(rows.at(-1)));
+      assert.deepEqual(released,[false,true],JSON.stringify(rows.at(-1)));
+      await page.close();
+    }
   }else if(mode==='result-framing'){
     const frames=[];
     for(const [width,height] of [[402,700],[700,402],[852,393]]){
