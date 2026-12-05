@@ -19,6 +19,7 @@ const muzzle = new T.Vector3();
 const REJOIN_MS = 1250;
 const REJOIN_IN_MS = 360;
 const REJOIN_OUT_MS = 290;
+const FINISH_IN_MS = 175;
 export class DuelPose {
   constructor(assets) {
     this.assets = assets;
@@ -38,7 +39,7 @@ export class DuelPose {
     ];
     this.lastPosition = 0;
     this.lastMode = null;
-    this.rejoinFrom = this.rejoinTo = null;
+    this.rejoinFrom = this.rejoinTo = this.finishFrom = null;
   }
   snapshot() {
     return {
@@ -99,6 +100,13 @@ export class DuelPose {
       this.pinPalms();
       this.rejoinTo = this.snapshot();
     }
+    const ending = mode === 'finish' || mode === 'result';
+    if (ending && this.lastMode !== 'finish' && this.lastMode !== 'result') {
+      // A late input can leave either arm regripping when the match ends.
+      // Begin the authored finish from the last pose the player actually saw.
+      this.finishFrom = this.lastMode === 'battle' || this.lastMode === 'paused' ? this.snapshot() : null;
+    }
+    const finishMix = this.finishFrom && ending ? 1 - ease(elapsed / FINISH_IN_MS) : 0;
     if (mode === 'home' || mode === 'help' || mode === 'loading') {
       id = 'probe';
       frame = 148 + 13 * (1 + Math.sin(elapsed / 1700));
@@ -137,7 +145,10 @@ export class DuelPose {
     }
     const step = clamp((t - this.stepStart) / 400);
     if (fighting) shift = this.from + (this.to - this.from) * ease(step);
-    else if (mode === 'finish' || mode === 'result') shift = this.to * (1 - ease(elapsed / 950));
+    else if (ending) {
+      shift = this.to * (1 - ease(elapsed / 950));
+      if (finishMix) shift += (this.finishFrom.shift - shift) * finishMix;
+    }
     this.group.position.x = shift;
     this.group.updateMatrixWorld();
     for (const [role, rig] of this.rigs.entries()) {
@@ -258,6 +269,7 @@ export class DuelPose {
       if (this.rejoinTo && elapsed > REJOIN_MS - REJOIN_OUT_MS)
         this.blendTo(this.rejoinTo, ease((elapsed - (REJOIN_MS - REJOIN_OUT_MS)) / REJOIN_OUT_MS));
     }
+    if (finishMix) this.blendTo(this.finishFrom, finishMix);
     this.lastMode = mode;
     return { stand, shift };
   }

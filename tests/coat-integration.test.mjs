@@ -606,3 +606,38 @@ test('overtime animation joins both sides of the timed rejoin without jumping th
     assert.equal(m.limit,8000);
   }
 });
+
+test('a last-second regrip carries the last visible pose into the finish',()=>{
+  const probes=['head','scapulaL','scapulaR','palmL','palmR','footL','footR','tail2'];
+  for(const role of [0,1])for(const hz of [30,60,120]){
+    const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+    const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);coat.quality.level=0;
+    pose.beforeCoatPin=()=>coat.beforePin();
+    const m=new Match();
+    const frame=(mode,t)=>{
+      pose.apply(mode,t,m,role);coat.apply(mode,t,m);
+      return pose.rigs.flatMap(r=>probes.map(n=>r.byName[n].getWorldPosition(new Vector3())));
+    };
+    m.advanceTo(29550,[{actor:role,side:0,action:'push',t:29500}]);
+    frame('battle',29550);
+    m.advanceTo(29800,[{actor:role,side:1,action:'regrip',t:29800}]);
+    frame('battle',29800);
+    m.advanceTo(Math.round(30000-1000/hz));
+    const last=frame('battle',m.now);
+    m.advanceTo(30000);
+    assert.deepEqual(m.result,{winner:role,reason:'time'});
+    const first=frame('finish',0);
+    const jump=Math.max(...last.map((v,i)=>v.distanceTo(first[i])));
+    // Only the already-running tail response can settle at the transition.
+    assert.ok(jump<.1,'finish cut '+role+' / '+hz+' Hz: '+jump);
+    for(let t=1000/hz;t<400;t+=1000/hz){
+      frame('finish',t);
+      for(const a of coat.actors){
+        a.syncSkin();
+        assert.ok(a.tailMinimumZ()>=-1e-4);
+        for(const paw of ['FL','FR','HL','HR']) assert.ok(a.soleZ(paw)>=-1e-4);
+      }
+    }
+    assert.deepEqual(m.result,{winner:role,reason:'time'});
+  }
+});
