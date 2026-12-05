@@ -6,7 +6,7 @@ import {gunzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
 import {Scene,Vector3} from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {DuelPose,unopposedGuardRelease,releaseRetreat} from '../src/view/duel-pose.js';
+import {DuelPose,unopposedGuardRelease,releaseRetreat,doubleClashPresentation} from '../src/view/duel-pose.js';
 import {DuelCoat,validCoat,CoatQuality,layFloorTip} from '../src/view/coat.js';
 import {LENGTH,MAX_DEPTH} from '../src/view/coat-field.js';
 import {Match} from '../src/battle/match.js';
@@ -1400,4 +1400,76 @@ test('real strand strips do not cut through protected surfaces during a crossed 
   const collisions=cases.flatMap(c=>c.samples.map(sample=>({round:c.round,mirror:c.mirror,...sample})));
   assert.equal(cases.reduce((n,c)=>n+c.frames,0),112,'missing protection replay cases');
   assert.deepEqual(collisions,[],'rendered strand triangles crossed protected skin or a gloss shell');
+});
+
+
+test('double-clash blend begins at the second lane, keeps the first clip clock and ends without a cut',()=>{
+  const m=new Match();
+  const simultaneous=[0,1].flatMap(actor=>[0,1].map(side=>({t:0,actor,side,action:'push'})));
+  m.advanceTo(500,simultaneous);
+  assert.equal(doubleClashPresentation(m,499),null);
+  assert.deepEqual(doubleClashPresentation(m,500),{frame:149,influence:0});
+  assert.equal(doubleClashPresentation(m,660).influence,1);
+  assert.ok(doubleClashPresentation(m,1029).influence<.001);
+  assert.equal(doubleClashPresentation(m,1030),null);
+  const staggered={events:[{type:'clash',contact:0,t:500},{type:'clash',contact:1,t:619}]};
+  assert.equal(doubleClashPresentation(staggered,618),null);
+  assert.deepEqual(doubleClashPresentation(staggered,619),{frame:149+119*.17,influence:0});
+  assert.ok(doubleClashPresentation(staggered,699).influence>.49);
+  assert.equal(doubleClashPresentation(staggered,1030),null);
+  assert.equal(doubleClashPresentation({events:[...staggered.events.slice(0,1),{type:'clash',contact:1,t:621}]},700),null);
+});
+
+test('settling out of a double clash preserves world-pose continuity and rear-foot support',async()=>{
+  const rows=[];
+  for(const round of [0,1])for(const hz of [30,60,120])for(const offset of [0,117]){
+    const p=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(p.group);
+    const coat=new DuelCoat(p.rigs,{layout,bytes},scene),m=new Match();
+    p.beforeCoatPin=()=>coat.beforePin();coat.quality.sample=()=>{};coat.quality.level=0;
+    const inputs=[0,1150+offset].flatMap(at=>[0,1].flatMap(actor=>[0,1].map(side=>{
+      const lane=actor===0?side:1-side;
+      return {actor,side,action:'push',t:at+offset*lane};
+    })));
+    const probes=[];
+    for(const t of [0,499,500,500+offset,1029,1030,2179+offset,2180+offset])probes.push(t);
+    const times=[...new Set([...Array(Math.ceil(hz*2.45)+1).keys()].map(f=>Math.round(f*1000/hz)).concat(probes))].sort((a,b)=>a-b);
+    let prev=null,maxCut=0,maxHeld=0,maxDrift=0;const support=new Map();
+    for(const t of times){
+      m.advanceTo(t,inputs.filter(e=>e.t>(prev?.t??-1)&&e.t<=t));p.apply('battle',t,m,round);coat.apply('battle',t,m);
+      const current=p.rigs.flatMap(r=>['FL','FR','HL','HR'].map(k=>padWorld(r.limbs[k])));
+      for(const [role,a] of coat.actors.entries()){
+        const min=Math.min(a.soleZ('HL'),a.soleZ('HR'));
+        assertPlantedSupport(min,{round,hz,t,role});
+        assertGroundClearance(a.tailMinimumZ(),{round,hz,t,role,type:'tail'});
+        for(const [side,name] of ['HL','HR'].entries()){
+          const tag=role*2+side,z=a.soleZ(name);
+          assertGroundClearance(z,{round,hz,t,role,side,type:'hind sole'});
+          if(z>SUPPORT_BAND||p.footstep(side,t).z>1e-4){support.delete(tag);continue;}
+          const v=padWorld(a.rig.limbs[name]),old=support.get(tag);
+          if(old){
+            const drift=Math.hypot(v.x-old.x,v.y-old.y);maxDrift=Math.max(maxDrift,drift);
+            assertPlantedDrift(drift,{round,hz,t,role,side,type:'plant'});
+          }else support.set(tag,v);
+        }
+      }
+      for(const [key,c] of coat.active){
+        const role=key>>1,a=coat.actors[role],b=coat.actors[1-role];
+        if(!coat.contacting.has(key))continue;
+        const gap=padWorld(a.rig.limbs[c.name]).distanceTo(b.surface(c,true).p);
+        maxHeld=Math.max(maxHeld,gap);assert.ok(gap<=LENGTH*.008,JSON.stringify({round,hz,offset,t,key,gap}));
+      }
+      if([1030,2180+offset].includes(t)){
+        assert.equal(prev.t,t-1);
+        const jump=Math.max(...current.map((v,i)=>v.distanceTo(prev.current[i])));
+        maxCut=Math.max(maxCut,jump);
+        assert.ok(jump<1,JSON.stringify({round,hz,offset,t,jump}));
+      }
+      prev={t,current};
+    }
+    assert.equal(m.position,0);assert.equal(m.events.filter(e=>e.type==='clash').length,4);
+    rows.push({round,hz,offset,maxCut,maxHeld,maxDrift});
+  }
+  console.log('Double-clash transitions (model units): '+JSON.stringify(rows));
+  if(process.env.COAT_EVIDENCE){await mkdir(process.env.COAT_EVIDENCE,{recursive:true});
+    await writeFile(join(process.env.COAT_EVIDENCE,'double-clash-transitions.json'),JSON.stringify({revision:process.env.COAT_REVISION,rows},null,2));}
 });

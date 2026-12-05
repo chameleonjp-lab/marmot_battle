@@ -30,6 +30,8 @@ const INTRO_END_MS = 3000;
 const INTRO_BLEND_MS = 280;
 const WALK_END_MS = 920;
 const WALK_BLEND_MS = 130;
+const DOUBLE_CLASH_MS = 530;
+const DOUBLE_CLASH_BLEND_MS = 160;
 // A higher, gently rolled wrist makes letting go readable without moving the
 // held wrist or replacing the authored regrip. The extra excursion eases to
 // zero at both ends, so it cannot snap the wrist at contact restoration.
@@ -115,6 +117,24 @@ function curlReleasedDigits(rig,name,age){
   }
 }
 
+// Preserve the authored recoil clock, but do not cut between two clips
+// that start or end with different wrist, head, and support positions.
+// Time is the match clock, so suspension and frame cadence do not change it.
+export function doubleClashPresentation(match,t){
+  let lane0=null,lane1=null;
+  for(let i=match.events.length-1;i>=0&&(!lane0||!lane1);i--){
+    const e=match.events[i];
+    if(t-e.t>=DOUBLE_CLASH_MS)break;
+    if(e.type!=='clash'||e.t>t)continue;
+    if(e.contact===0&&!lane0)lane0=e;
+    else if(e.contact===1&&!lane1)lane1=e;
+  }
+  if(!lane0||!lane1||Math.abs(lane0.t-lane1.t)>120)return null;
+  const first=Math.min(lane0.t,lane1.t), second=Math.max(lane0.t,lane1.t);
+  const age=t-first;
+  const influence=ease(Math.min(t-second, DOUBLE_CLASH_MS-age)/DOUBLE_CLASH_BLEND_MS);
+  return {frame:149+Math.min(89,age*.17),influence};
+}
 export class DuelPose {
   constructor(assets) {
     this.assets = assets;
@@ -122,6 +142,10 @@ export class DuelPose {
     this.rigs = [0, 1].map(() => makeActor(assets.template, assets.manifest));
     this.group.add(...this.rigs.map((r) => r.actor));
     this.targets = this.rigs.map(() => Object.fromEntries(names.map((n) => [n, new T.Vector3()])));
+    this.clashBlend = {
+      position:new T.Vector3(), rotation:new T.Quaternion(), pelvis:new T.Vector3(),
+      joints:this.rigs[0].bones.map(()=>new T.Quaternion()),
+    };
     this.loadByPaw = new Float64Array(4);
     this.loadPoint = new T.Vector3();
     this.headBefore = new T.Vector3();
@@ -284,6 +308,8 @@ export class DuelPose {
     const baseClip = round % 2 ? 'low' : 'standard';
     let id = baseClip,
       frame = heldFrame(manifest.clips[id]) + 12;
+    const normalFrame=frame+2*Math.sin(t/330);
+    let clash=null;
     let stand = 1,
       shift = 0;
     if (mode === 'regroup' && this.lastMode !== mode) {
@@ -320,23 +346,8 @@ export class DuelPose {
       frame = frame + f * (manifest.clips[id].frames - 1 - frame);
       stand = 1 - f;
     } else if (fighting) {
-      const latest = [];
-      // All older entries are outside the animation window. Recover the
-      // chronological order for the existing first-clash animation clock.
-      for(let i=match.events.length-1;i>=0;i--){
-        const e=match.events[i];
-        if(t-e.t>=530)break;
-        if(e.type==='clash')latest.push(e);
-      }
-      latest.reverse();
-      if (
-        latest.some((e) =>
-          latest.some((other) => other.contact !== e.contact && Math.abs(other.t - e.t) <= 120),
-        )
-      ) {
-        id = 'doublearch';
-        frame = 149 + Math.min(89, (t - latest[0].t) * 0.17);
-      } else frame += 2 * Math.sin(t / 330);
+      clash=doubleClashPresentation(match,t);
+      frame=normalFrame;
     }
     if(fighting)this.trackFootsteps(match);
     const step = clamp((t - this.stepStart) / 400);
@@ -349,7 +360,24 @@ export class DuelPose {
     this.group.position.x = shift;
     this.group.updateMatrixWorld();
     for (const [role, rig] of this.rigs.entries()) {
-      sample(rig, clips[id], role, frame);
+      if(clash?.influence===1){
+        sample(rig,clips.doublearch,role,clash.frame);
+      }else{
+        sample(rig,clips[id],role,frame);
+        // Only the cross-fade needs two samples. Reuse the pose buffer.
+        if(clash?.influence>0){
+          const b=this.clashBlend;
+          b.position.copy(rig.actor.position); b.rotation.copy(rig.actor.quaternion);
+          b.pelvis.copy(rig.bones[0].position);
+          rig.bones.forEach((bone,i)=>b.joints[i].copy(bone.quaternion));
+          sample(rig,clips.doublearch,role,clash.frame);
+          const normal=1-clash.influence;
+          rig.actor.position.lerp(b.position,normal);
+          rig.actor.quaternion.slerp(b.rotation,normal);
+          rig.bones[0].position.lerp(b.pelvis,normal);
+          rig.bones.forEach((bone,i)=>bone.quaternion.slerp(b.joints[i],normal));
+        }
+      }
       if (mode === 'intro' && elapsed < 1250) {
         const x = rig.actor.position.x,
           y = rig.actor.position.y,
@@ -462,6 +490,9 @@ export class DuelPose {
         rig.byName.pelvis.rotateY(lean * 0.35);
         for (const [side, letter] of ['L', 'R'].entries()) {
           const motion = motions[side];
+          // Smooth only the reaction to a simultaneous clash. A user's
+          // first input frame still uses the same shoulder cue and timing.
+          if(clash&&motion?.key==='clash')motion.weight*=ease(motion.age/75);
           mixArm(rig, this.assets, role, letter, motion);
           if (motion?.key === 'regrip') {
             const goal = targets['F' + letter];
