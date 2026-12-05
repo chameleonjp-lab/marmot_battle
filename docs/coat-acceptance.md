@@ -1,4 +1,4 @@
-# 毛並み・接触の完成判定（第4版・管理正本）
+# 毛並み・接触の完成判定（第5版・管理正本）
 
 このファイルが唯一の判断基準。Driveは版付き証拠とこの表の控え専用。着手版と旧提出版 d48da3a は履歴であり、現行版の証拠に転用しない。対象ブランチ feature/full-body-coat-contact、PR #4。ハーネスの固定入力・固定カメラ・描画とゲーム状態の分離を適用する。既存GLB・骨・クリップ・勝敗は変更対象外。
 
@@ -30,10 +30,11 @@
 ### 自動ゲートの運用
 `node tools/coat-ready.mjs live-pr.json acceptance-receipt.json verified-actions.json` は同一SHA・全行の合格・目視・18件の端末証跡・CIを突合する。入力ファイルへの記載は証拠自体ではない。担当者がURL、目視記録、端末と計測区間、Actionsの実行結果を現物照合し、それでもPRの状態変更は自動実行しない。必要検査の設定がない状態では、人による無条件のマージを機械的には禁止できない。
 
-- **受領票 v4**：最上位は `version: 4`、`sha`、`gates`。各行は `state`、`sha`、`evidence: [{sha, url}, …]` と、通常画角の `visual: {sha, url, state, observation}`。診断画角を通常画角の目視の代わりにしない。
+- **受領票 v5**：最上位は `version: 5`、`sha`、`gates`。各行は `state`、`sha`、`evidence: [{sha, url}, …]` と、通常画角の `visual: {sha, url, state, observation}`。診断画角を通常画角の目視の代わりにしない。
 - **G1〜G4の範囲**：同一SHA・実ファイルURLの `coverage` を追加。G1の `angles` は2体（A/B）の `A/whole/1`〜18・`A/details/1`〜10とBの同じ範囲。各行に `case, sha, url, sameCamera, referenceIncluded, beforeIncluded, afterIncluded`。G1の `motion` は `press, head-turn, step, recoil`。
 - **G2**：`coverage.cases` は `regrip-while-held, dual-press-single-release, swap-attacker, continuous-slide, recoil-recontact`。各行に同一SHA・URL、`normalView, normalSpeed, contactVisible, pressingSideVisible`。掛け直しと片側解放は `releaseVisible` も必要。対象の掌 `palms`（`A-left, A-right, B-left, B-right`）を試験ごとに列記し、合計で4本すべてが対象になること。診断用拡大や片方だけ可視の資料から通常画角を合格にしない。
-- **G3**：`coverage.poses` に `idle, approach, stand, step, press, recoil, disengage, finish` と `floorContactReviewed`。**G4**：`coverage.cases` に `full-match-rematch, two-finger-input, overtime, pause-resume, app-switch, orientation, webgl-recovery` と `renderedBrowser`。どちらも行ごとに `case, sha, url`。同じ比較資料の索引を再利用できるが、内容を実際に開いて各項目の合格を確認する。v3の受領票は範囲が判別できないためそのまま使わない。
+  同一の動画URL・SHAで、長さ `clipDurationMs`、力の向きを見分けられた `directionVisible: true`、`observations: [{sha,url,phase,palm,ms,visible:true}]` を実際に確認して記録。片側掛け直しは保持→もう片方が離脱→保持継続→離れた掌が再接触（hold/detach/keep-holding/recontact）。両押しは同じ時刻に2掌（hold-first/hold-second）、片方の離脱と反対側の保持継続（detach/keep-holding）。攻守交代は異なる個体の first-press/second-press、滑りは同じ掌の slide-start/slide-end、のけぞりは同じ掌の press/detach/recontact。掛け直し・のけぞりは `recontactVisible` も必要。役割、順序、動画範囲を検査し、元の映像は人が見る。
+- **G3**：`coverage.poses` に `idle, approach, stand, step, press, recoil, disengage, finish` と `floorContactReviewed`。**G4**：`coverage.cases` に `full-match-rematch, two-finger-input, overtime, pause-resume, app-switch, orientation, webgl-recovery` と `renderedBrowser`。どちらも行ごとに `case, sha, url`。同じ比較資料の索引を再利用できるが、内容を実際に開いて各項目の合格を確認する。v4以前の受領票は範囲が判別できないためそのまま使わない。
 - **G5**：`metrics` に個々の測定表への `sha, url`、`heldGapPercentL`、`plantedSlipPercentL`、`indentationPercentL`、`offTargetPressure`、`releasePressurePercent`、`releaseTiltPercent`、`tailEndDeltaPercentL`。距離系は L に対する百分率、解放後は1.5秒時点のピーク比の百分率。非対象圧は絶対値でゼロ。数値欄が空なら最新の証拠があっても止める。
 - **G6**：`device` に `referenceSha, model, browser, iosVersion, browserVersion`。現行版はPRの `base_sha` に固定し、候補から毛を無効にした構成で代用しない。各 `samples` 行は `sha, sourceSha, observedCardBudget, secureContext, activeCoat, url, orientation, variant, trial, intervalId, validSeconds, p95Ms, viewport: {width,height,dpr}, inputs, camera, cardBudget, interrupted, recording`。各向きで `base/fur/full` と試行1〜3を一意にそろえ、30秒未満・区間再使用・寸法/入力/カメラ/品質の不一致は止める。向きは `portrait/landscape`。`sha` は受領票の候補。実行した `sourceSha` は現行が `base_sha`、毛のみと毛＋接触は `head_sha`。768束の同じ負荷条件を指定し、実測の `observedCardBudget` は現行0、毛のみと毛＋接触768。信頼済みHTTPSの実機で `secureContext: true`、現行は `activeCoat: false`、毛のみと毛＋接触は `activeCoat: true` を確認する。各対照試行のフル版が現行比＋10%以内か確認する。
 - **G6 画面寸法の同等性**：実測の寸法が縦402×700・横700×402と異なる場合、向きだけでは可としない。該当方向の `viewportEquivalence` に、同一SHA・比較資料URL、`reference`（幅高さ）、`actual`（実測幅高さDPR）、`sameFraming: true`、`observation` を記録する。端末自体の外形とゲームの表示範囲を混同せず、通常画角が同等と現物で確認した場合だけ受領する。
@@ -89,3 +90,6 @@
 ### 接触面と実際の毛の見分け方
 - `node tests/browser/coat-review.mjs contact-attribution` は、通常のカメラ・同じ姿勢・照明・相手の位置を固定し、1本の前足から受けた圧の履歴だけを除いた画像と比較する。ほかの前足の圧と接地処理、押している腕の照りは残す。土台だけを描く補助表示と違い、実際に表示される毛と皮膚の変化を計測する。圧が変わった頂点数と、画面でRGB差が3/10以上の画素数を別記する。通常・軽量と縦横、左右と攻守、同時押しを比較する。
 - 各計測後、毛束の頂点・法線と画面の画素が退避前と完全に同じに戻ることも確かめる。同じ描画経路に意図的に物理量を足した陽性対照と、毛の状態が変わらない陰性対照を別に確認する。陽性対照は実戦の画像ではない。MSAAの読み戻し前後で描画先を設定し直し、古い画素の再取得を防ぐ。この検査結果は診断であり、どの前足が押したか通常速度で分かるという合格判定ではない。
+
+### 接点に圧を広げる計算の一時領域
+- 頂点の距離と探索済みを、1回ごとの印を付けて再利用する。前足ごとの探索が終わったら、戻す一覧は独立した配列のまま維持。同じ頂点番号を持つ別の区域、同距離、押し合いと掛け直しで前の値を引き継がない。16,384件の圧の重み・順序と、4種類の対戦516フレームの圧・変形・法線・接点・勝敗が一致した。Linuxの処理時間は参考で、iPhoneの合格条件とは別。

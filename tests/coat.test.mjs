@@ -158,3 +158,33 @@ test('normal compression on a curved neighbor does not comb the fur sideways',as
     }
   }
 });
+
+test('alternating independent contact searches do not borrow distances, faces, or returned output', async () => {
+  const {contactPatch,projectContact}=await import('../src/view/coat-surface.js');
+  const {Vector3}=await import('three');
+  const p=(x,y,z=0)=>new Vector3(x,y,z);
+  const graph=(n,x,length)=>{
+    const rest=Array.from({length:n},()=>p(200,200));
+    [rest[0],rest[1],rest[2],rest[3]]=[p(x,0),p(x,length),p(x+length,0),p(x+length,length)];
+    const normals=rest.map(()=>p(0,0,1));
+    const vertices=[0,2,1],other=[1,2,3],seed={name:'FR',face:0,vertices,bary:[1,0,0]};
+    const faces=new Map([[0,vertices],[1,other]]);
+    const fan=new Map([[0,[0]],[1,[0,1]],[2,[0,1]],[3,[1]]]);
+    return {rest,normals,seed,faces,key:i=>i,incident:fan,neighbors:new Map([[0,[1]],[1,[0]]])};
+  };
+  const small=graph(4,0,3), resized=graph(256,25,28);
+  const first=contactPatch(small,small.seed), saved=structuredClone(first);
+  const other=contactPatch(resized,resized.seed);
+  assert.ok(first.indices.includes(3));
+  assert.deepEqual(other,{indices:[0],weights:[1]});
+  const walk=g=>projectContact(g,i=>g.rest[i],g.rest[3],0,g.rest[0]);
+  assert.equal(walk(small).face,1);
+  assert.equal(walk(resized).face,0);
+  for(let i=0;i<20;i++){
+    assert.deepEqual(contactPatch(resized,resized.seed),other);
+    assert.equal(walk(resized).face,0);
+    assert.deepEqual(contactPatch(small,small.seed),saved);
+    assert.equal(walk(small).face,1);
+  }
+  assert.deepEqual(first,saved,'returned arrays are not scratch buffers');
+});

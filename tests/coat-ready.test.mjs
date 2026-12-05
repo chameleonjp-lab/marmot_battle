@@ -16,10 +16,17 @@ function fixture(){
     [['whole',18],['details',10]].flatMap(([group,n])=>Array.from({length:n},(_,i)=>actor+'/'+group+'/'+(i+1)))),
     {sameCamera:true,referenceIncluded:true,beforeIncluded:true,afterIncluded:true}),
     motion:enumerated(['press','head-turn','step','recoil'])};
-  gates.G2.coverage={cases:enumerated([
-    'regrip-while-held','dual-press-single-release','swap-attacker','continuous-slide','recoil-recontact',
-  ],{normalView:true,normalSpeed:true,contactVisible:true,pressingSideVisible:true,releaseVisible:true,
-    palms:['A-left','A-right','B-left','B-right']})};
+  gates.G2.coverage={cases:Object.entries({
+    'regrip-while-held':[['hold','A-right',100],['detach','A-left',260],['keep-holding','A-right',340],['recontact','A-left',550]],
+    'dual-press-single-release':[['hold-first','B-left',100],['hold-second','B-right',100],['detach','B-left',260],['keep-holding','B-right',420]],
+    'swap-attacker':[['first-press','A-right',120],['second-press','B-left',520]],
+    'continuous-slide':[['slide-start','A-left',140],['slide-end','A-left',740]],
+    'recoil-recontact':[['press','B-right',190],['detach','B-right',280],['recontact','B-right',700]],
+  }).map(([c,phases])=>({...evidence,case:c,normalView:true,normalSpeed:true,contactVisible:true,
+    pressingSideVisible:true,releaseVisible:true,directionVisible:true,recontactVisible:true,clipDurationMs:1000,
+    palms:[...new Set(phases.map(r=>r[1]))],
+    observations:phases.map(([phase,palm,ms])=>({...evidence,phase,palm,ms,visible:true})),
+  }))};
   gates.G3.coverage={poses:enumerated(['idle','approach','stand','step','press','recoil','disengage','finish'],{floorContactReviewed:true})};
   gates.G4.coverage={cases:enumerated(['full-match-rematch','two-finger-input','overtime','pause-resume',
     'app-switch','orientation','webgl-recovery'],{renderedBrowser:true})};
@@ -33,7 +40,7 @@ function fixture(){
       intervalId:[orientation,variant,trial].join('-'),
     })))),
     shoulder:Object.fromEntries(['portrait','landscape'].map(o=>[o,{...evidence,method:'physical-display',baseSourceSha:baseSha,fullSourceSha:sha,baseFrames:2,fullFrames:3}]))};
-  return {version:4,sha,gates};
+  return {version:5,sha,gates};
 }
 const rejected=(mutate,pattern)=>{
   const x=fixture();mutate(x);assert.match(blockers(pr,x,run).join('\n'),pattern);
@@ -78,7 +85,7 @@ test('G6 rejects simulated, duplicate, short, interrupted, recorded, changed, sl
 });
 
 test('G6 rejects baseline substitutions and distinguishes requested from measured strand count',()=>{
-  rejected(x=>x.version=2,/v4 acceptance/);
+  rejected(x=>x.version=2,/v5 acceptance/);
   rejected(x=>x.gates.G6.device.samples[0].secureContext=false,/invalid measurement/);
   rejected(x=>x.gates.G6.device.samples.find(s=>s.variant==='full').activeCoat=false,/invalid measurement/);
   rejected(x=>x.gates.G6.device.referenceSha=sha,/main reference/);
@@ -91,7 +98,7 @@ test('G6 rejects baseline substitutions and distinguishes requested from measure
 });
 
 test('coverage cannot substitute duplicate angles, motion tags or crops for acceptance',()=>{
-  rejected(x=>x.version=3,/v4 acceptance/);
+  rejected(x=>x.version=3,/v5 acceptance/);
   rejected(x=>x.gates.G1.coverage.angles.pop(),/G1 requires 18 whole/);
   rejected(x=>x.gates.G1.coverage.angles[28].case=x.gates.G1.coverage.angles[0].case,/G1 requires 18 whole/);
   rejected(x=>x.gates.G1.coverage.angles[0].referenceIncluded=false,/G1 requires 18 whole/);
@@ -99,7 +106,7 @@ test('coverage cannot substitute duplicate angles, motion tags or crops for acce
   rejected(x=>x.gates.G1.coverage.motion.pop(),/G1 motion coverage/);
   for(const k of ['normalView','normalSpeed','contactVisible','pressingSideVisible','releaseVisible'])
     rejected(x=>x.gates.G2.coverage.cases[0][k]=false,/G2 requires all five/);
-  rejected(x=>x.gates.G2.coverage.cases.forEach(c=>c.palms=c.palms.slice(0,3)),/G2 requires all five/);
+  rejected(x=>x.gates.G2.coverage.cases[1].palms=x.gates.G2.coverage.cases[1].palms.slice(0,1),/G2 requires all five/);
   rejected(x=>x.gates.G3.coverage.poses[0].floorContactReviewed=false,/G3 requires eight/);
   rejected(x=>x.gates.G4.coverage.cases[1].renderedBrowser=false,/G4 requires seven/);
 });
@@ -116,4 +123,20 @@ test('G6 asks for equivalence evidence when physical Safari reports a different 
   assert.deepEqual(blockers(pr,f,run),[]);
   d.viewportEquivalence.portrait.actual.height=742;
   assert.match(blockers(pr,f,run).join(' '),/unreviewed equivalent viewport/);
+});
+
+test('G2 refuses declarations that omit visible direction, two independent paws, recontact, or clip time',()=>{
+  const check=(i,change)=>rejected(x=>change(x.gates.G2.coverage.cases[i]),/G2 requires all five/);
+  check(3,c=>c.directionVisible=false);
+  check(1,c=>c.observations[1].ms=c.observations[0].ms+1);
+  check(1,c=>c.observations[3].palm=c.observations[2].palm);
+  check(0,c=>c.observations[2].palm=c.observations[1].palm);
+  check(0,c=>c.observations[3].ms=c.observations[2].ms);
+  check(2,c=>c.observations[1].palm=c.observations[0].palm);
+  check(3,c=>c.observations[1].url='https://fixture.invalid/other-clip');
+  check(3,c=>c.observations[1].ms=c.clipDurationMs+1);
+  check(3,c=>c.observations[0].visible=false);
+  check(4,c=>c.recontactVisible=false);
+  check(4,c=>c.observations.pop());
+  check(4,c=>c.observations[2].sha='9'.repeat(40));
 });

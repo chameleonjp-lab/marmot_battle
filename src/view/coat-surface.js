@@ -213,11 +213,26 @@ class SurfaceQueue {
 }
 // contactPatch is synchronous and already shares scratch vector storage.
 const patchQueue=new SurfaceQueue();
+const patchCenter=V(), patchFaces=new Map();
+let patchCosts=new Float64Array(0), patchVisit=new Uint32Array(0), patchStamp=0;
+function nextPatchStamp(size) {
+  if(patchVisit.length<size){
+    patchCosts=new Float64Array(size);
+    patchVisit=new Uint32Array(size);
+    patchStamp=0;
+  }
+  if(patchStamp>=0xfffffff9){patchVisit.fill(0);patchStamp=0;}
+  return patchStamp+=2;
+}
 // Spread pressure over surface edges; do not use Euclidean distance to jump across folds.
 // The vertex distance from the moving barycentric origin is continuous at welded edges.
 export function contactPatch(graph, contact) {
   const {rest,normals,weldNormals,key,incident,faces,patchTopology}=graph;
-  const center=V(), queue=patchQueue, best=new Map(), visited=new Set();
+  const center=patchCenter.set(0,0,0), queue=patchQueue, visited=[];
+  const open=nextPatchStamp(rest.length), closed=open+1;
+  // Reset logically rather than clearing 16,571 positions for each paw.
+  // Read a reused cost only if the current search wrote its generation.
+  const best=patchCosts, stamp=patchVisit;
   queue.clear();
   contact.vertices.forEach((i,j)=>center.addScaledVector(rest[i],contact.bary[j]));
   normal.set(0,0,0);contact.vertices.forEach((i,j)=>normal.addScaledVector(weldNormals?.get(i)??normals[i],contact.bary[j]));
@@ -229,13 +244,13 @@ export function contactPatch(graph, contact) {
     delta.subVectors(a,b);
     return Math.hypot(delta.dot(tangent)/ALONG,delta.dot(across)/ACROSS,delta.dot(normal)/ACROSS);
   };
-  const offer=(i,d)=>{if(d<1 && d<(best.get(i)??Infinity)){best.set(i,d);queue.push(i,d);}};
+  const offer=(i,d)=>{if(d<1 && (stamp[i]<open||d<best[i])){if(stamp[i]<open)stamp[i]=open;best[i]=d;queue.push(i,d);}};
   // Seed a local face fan using its shared barycentric support. Across an
   // edge the opposite corner's weight tends to zero: both faces then seed
   // the same nearby vertices with the same costs. Merely changing the face
   // number must not create or erase pressure. Searching then stays on the
   // original connected corridor so points across a fold cannot jump in.
-  const localFaces=new Map();
+  const localFaces=patchFaces;localFaces.clear();
   for(const [k,i] of contact.vertices.entries()){
     const w=contact.bary[k];
     if(w<=0)continue;
@@ -246,14 +261,14 @@ export function contactPatch(graph, contact) {
   }
   while(queue.length){
     const i=queue.pop(),d=queue.distance;
-    if(visited.has(i))continue;
-    visited.add(i);
+    if(stamp[i]===closed)continue;
+    stamp[i]=closed;visited.push(i);
     const edges=patchTopology?.get(i)?.edges;
     if(edges)for(const j of edges)offer(j,d+metric(rest[i],rest[j]));
     else for(const f of incident.get(key(i))??[])for(const j of faces.get(f))
       if(normals[i].dot(normals[j])>.72)offer(j,d+metric(rest[i],rest[j]));
   }
-  return {indices:[...visited],weights:[...visited].map(i=>(1-best.get(i)**2)**2)};
+  return {indices:visited,weights:visited.map(i=>(1-best[i]**2)**2)};
 }
 
 // Transport a posed tangent displacement into the original surface. Invert
