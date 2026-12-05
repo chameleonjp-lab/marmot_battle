@@ -10,7 +10,7 @@ import {DuelPose,unopposedGuardRelease,releaseRetreat,doubleClashPresentation} f
 import {DuelCoat,validCoat,CoatQuality,layFloorTip} from '../src/view/coat.js';
 import {LENGTH,MAX_DEPTH} from '../src/view/coat-field.js';
 import {Match} from '../src/battle/match.js';
-import {padWorld,patchWorld} from '../src/view/pose.js';
+import {padWorld,patchWorld,sample,blendBattleSamples} from '../src/view/pose.js';
 
 const base='public/assets/marmot/';
 const [source,manifest,layout,bytes]=await Promise.all(['marmot-lite.glb','rig.json','coat-layout.json','coat-fields.bin'].map(f=>readFile(base+f))).then(([s,m,l,b])=>[s,JSON.parse(m),JSON.parse(l),b]);
@@ -1472,4 +1472,38 @@ test('settling out of a double clash preserves world-pose continuity and rear-fo
   console.log('Double-clash transitions (model units): '+JSON.stringify(rows));
   if(process.env.COAT_EVIDENCE){await mkdir(process.env.COAT_EVIDENCE,{recursive:true});
     await writeFile(join(process.env.COAT_EVIDENCE,'double-clash-transitions.json'),JSON.stringify({revision:process.env.COAT_REVISION,rows},null,2));}
+});
+
+
+test('the direct sampler exactly matches two separately sampled authored poses',()=>{
+  const first=new DuelPose({template,manifest,clips});
+  const second=new DuelPose({template,manifest,clips});
+  const capture=r=>[
+    ...r.actor.position.toArray(),...r.actor.quaternion.toArray(),
+    ...r.bones[0].position.toArray(),...r.bones.flatMap(x=>x.quaternion.toArray()),
+  ];
+  const clipNames=['standard','low'];
+  let values=0;
+  for(const [role,x] of first.rigs.entries())for(const name of clipNames){
+    const y=second.rigs[role],normal=clips[name],impact=clips.doublearch;
+    for(const normalFrame of [-.53,65.63,105.137,normal.length/500+8])
+    for(const impactFrame of [0,149.012,191.44,impact.length/500+3])
+    for(const toNormal of [0,.0001,.2,.513,.9997,1]){
+      // Reference keeps exactly the old order: sample the normal pose, sample
+      // recoil, then interpolate back from recoil toward the normal pose.
+      sample(x,normal,role,normalFrame);
+      const n=capture(x),t=x.actor.position.clone(),q=x.actor.quaternion.clone();
+      const pelvis=x.bones[0].position.clone(),rot=x.bones.map(b=>b.quaternion.clone());
+      sample(x,impact,role,impactFrame);
+      x.actor.position.lerp(t,toNormal);
+      x.actor.quaternion.slerp(q,toNormal);
+      x.bones[0].position.lerp(pelvis,toNormal);
+      x.bones.forEach((bone,i)=>bone.quaternion.slerp(rot[i],toNormal));
+      blendBattleSamples(y,normal,impact,role,normalFrame,impactFrame,toNormal);
+      assert.equal(n.length,capture(y).length);
+      const expected=capture(x);assert.deepEqual(capture(y),expected);
+      values+=expected.length;
+    }
+  }
+  assert.equal(values,96000);
 });

@@ -51,6 +51,29 @@ export function sample(rig, data, role, sampleIndex, actors = 2) {
   pos(rig.bones[0].position);
   for (const bone of rig.bones) rot(bone.quaternion);
 }
+// Blend the two sampled streams directly into each joint instead
+// of copying and then overwriting a complete intermediate rig.
+const blendQ = quat(), blendV = vec();
+export function blendBattleSamples(rig,aData,bData,role,aSample,bSample,toA){
+  const stride=500;
+  aSample=Math.min(aData.length/stride-1,Math.max(0,aSample));
+  bSample=Math.min(bData.length/stride-1,Math.max(0,bSample));
+  const ai=Math.floor(aSample),bi=Math.floor(bSample),af=aSample-ai,bf=bSample-bi;
+  let a=ai*stride+role*250, an=Math.min(ai+1,aData.length/stride-1)*stride+role*250;
+  let b=bi*stride+role*250, bn=Math.min(bi+1,bData.length/stride-1)*stride+role*250;
+  function pos(v){
+    blendV.fromArray(aData,a).lerp(nextV.fromArray(aData,an),af);
+    v.fromArray(bData,b).lerp(nextV.fromArray(bData,bn),bf).lerp(blendV,toA);
+    a+=3;an+=3;b+=3;bn+=3;
+  }
+  function rot(q){
+    blendQ.fromArray(aData,a).slerp(nextQ.fromArray(aData,an),af);
+    q.fromArray(bData,b).slerp(nextQ.fromArray(bData,bn),bf).slerp(blendQ,toA);
+    a+=4;an+=4;b+=4;bn+=4;
+  }
+  pos(rig.actor.position);rot(rig.actor.quaternion);pos(rig.bones[0].position);
+  for(const bone of rig.bones)rot(bone.quaternion);
+}
 export function padWorld(limb, out = vec()) {
   return limb.tip.localToWorld(out.copy(limb.pad));
 }

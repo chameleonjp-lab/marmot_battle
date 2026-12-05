@@ -4,6 +4,7 @@ import {contactPressure} from './coat.js';
 import {
   makeActor,
   sample,
+  blendBattleSamples,
   mixArm,
   pawMotion,
   heldFrame,
@@ -142,10 +143,6 @@ export class DuelPose {
     this.rigs = [0, 1].map(() => makeActor(assets.template, assets.manifest));
     this.group.add(...this.rigs.map((r) => r.actor));
     this.targets = this.rigs.map(() => Object.fromEntries(names.map((n) => [n, new T.Vector3()])));
-    this.clashBlend = {
-      position:new T.Vector3(), rotation:new T.Quaternion(), pelvis:new T.Vector3(),
-      joints:this.rigs[0].bones.map(()=>new T.Quaternion()),
-    };
     this.loadByPaw = new Float64Array(4);
     this.loadPoint = new T.Vector3();
     this.headBefore = new T.Vector3();
@@ -360,24 +357,9 @@ export class DuelPose {
     this.group.position.x = shift;
     this.group.updateMatrixWorld();
     for (const [role, rig] of this.rigs.entries()) {
-      if(clash?.influence===1){
-        sample(rig,clips.doublearch,role,clash.frame);
-      }else{
-        sample(rig,clips[id],role,frame);
-        // Only the cross-fade needs two samples. Reuse the pose buffer.
-        if(clash?.influence>0){
-          const b=this.clashBlend;
-          b.position.copy(rig.actor.position); b.rotation.copy(rig.actor.quaternion);
-          b.pelvis.copy(rig.bones[0].position);
-          rig.bones.forEach((bone,i)=>b.joints[i].copy(bone.quaternion));
-          sample(rig,clips.doublearch,role,clash.frame);
-          const normal=1-clash.influence;
-          rig.actor.position.lerp(b.position,normal);
-          rig.actor.quaternion.slerp(b.rotation,normal);
-          rig.bones[0].position.lerp(b.pelvis,normal);
-          rig.bones.forEach((bone,i)=>bone.quaternion.slerp(b.joints[i],normal));
-        }
-      }
+      if(clash?.influence===1)sample(rig,clips.doublearch,role,clash.frame);
+      else if(clash?.influence>0)blendBattleSamples(rig,clips[id],clips.doublearch,role,frame,clash.frame,1-clash.influence);
+      else sample(rig,clips[id],role,frame);
       if (mode === 'intro' && elapsed < 1250) {
         const x = rig.actor.position.x,
           y = rig.actor.position.y,
