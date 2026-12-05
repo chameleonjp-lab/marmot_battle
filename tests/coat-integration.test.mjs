@@ -786,6 +786,25 @@ const GROUND_TOLERANCE=1e-4;
 const assertGroundClearance=(z,diagnostic)=>{
   assert.ok(Number.isFinite(z)&&z>=-GROUND_TOLERANCE,JSON.stringify({...diagnostic,z}));
 };
+// Ground clearance alone accepts a rig with all of its feet in the air.
+// Fixed replay guard, not a substitute for ordinary-angle contact review.
+const SUPPORT_BAND=LENGTH*.002;
+const PLANTED_SLIP_LIMIT=LENGTH*.005;
+const assertPlantedSupport=(height,diagnostic)=>{
+  assert.ok(Number.isFinite(height)&&height<=SUPPORT_BAND,JSON.stringify({...diagnostic,height,supportBand:SUPPORT_BAND}));
+};
+const assertPlantedDrift=(drift,diagnostic)=>{
+  assert.ok(Number.isFinite(drift)&&drift<=PLANTED_SLIP_LIMIT,JSON.stringify({...diagnostic,drift,limit:PLANTED_SLIP_LIMIT}));
+};
+test('a fully lifted actor and a sliding support fail even if all vertices stay above the floor',()=>{
+  const actorHeight=2;
+  assert.doesNotThrow(()=>assertGroundClearance(actorHeight,{type:'sole'}));
+  assert.throws(()=>assertPlantedSupport(actorHeight,{type:'floating support'}),/floating support/);
+  assert.throws(()=>assertPlantedSupport(Infinity,{type:'invalid support measurement'}),/invalid support measurement/);
+  assert.throws(()=>assertPlantedDrift(LENGTH*.005+1e-4,{type:'sliding support'}),/sliding support/);
+  for(const h of [0,.14,SUPPORT_BAND])assert.doesNotThrow(()=>assertPlantedSupport(h,{type:'supported'}));
+  assert.doesNotThrow(()=>assertPlantedDrift(0,{type:'still support'}));
+});
 test('ground clearance rejects finite below-floor tail, rim and fur data',()=>{
   for(const [type,z] of [['tail',-.2],['rim',-.3],['furCorner',-.001],['sole',NaN]]){
     assert.throws(()=>assertGroundClearance(z,{type}),new RegExp(type));
@@ -818,6 +837,7 @@ test('mixed play and overtime keep the deformed ground surfaces clear through re
     const probe=new Vector3();
     const feet=['FL','FR','HL','HR'];
     const expectedStages=[];
+    const supportPads=new Map();
     const measured=(stage,mode,t)=>{
       if(expectedStages.at(-1)!==stage)expectedStages.push(stage);
       const stats=row.phase[stage]??={samples:0,min:{}};
@@ -828,7 +848,25 @@ test('mixed play and overtime keep the deformed ground surfaces clear through re
       };
       p.apply(mode,t,m,round);coat.apply(mode,t,m);
       for(const [actor,a] of coat.actors.entries()){
-        for(const name of feet)check('sole',a.soleZ(name),actor,name);
+        const soles=feet.map(name=>a.soleZ(name));
+        soles.forEach((z,i)=>check('sole',z,actor,feet[i]));
+        const standing=mode==='battle'||mode==='paused';
+        const support=Math.min(...(standing?soles.slice(2):soles));
+        if(!stats.maxSupport||support>stats.maxSupport.z)stats.maxSupport={z:support,t,actor,soles};
+        // In combat the front limbs may legitimately both leave the turf.
+        // Outside it, select the lowest of all four soles as authored.
+        assertPlantedSupport(support,{route,hz,round,mirror,stage,t,actor,soles});
+        for(const [side,leg] of ['HL','HR'].entries()){
+          const key=actor*2+side, z=soles[2+side];
+          if(!standing||z>SUPPORT_BAND||p.footstep(side,t).z>1e-4){supportPads.delete(key);continue;}
+          const pad=padWorld(a.rig.limbs[leg]);
+          const prev=supportPads.get(key);
+          if(!prev||prev.stage!==stage){supportPads.set(key,{stage,pad,t});continue;}
+          const drift=Math.hypot(pad.x-prev.pad.x,pad.y-prev.pad.y);
+          if(!stats.maxPlantedDrift||drift>stats.maxPlantedDrift.drift)
+            stats.maxPlantedDrift={drift,t,actor,leg,from:prev.t};
+          assertPlantedDrift(drift,{route,hz,round,mirror,stage,t,actor,leg,from:prev.t});
+        }
         check('tail',a.tailMinimumZ(),actor);
         let rim=Infinity,index=-1;
         for(const id of a.floor)if(bytes[id*6]!==5){
@@ -889,8 +927,8 @@ test('mixed play and overtime keep the deformed ground surfaces clear through re
   if(process.env.COAT_EVIDENCE){
     await mkdir(process.env.COAT_EVIDENCE,{recursive:true});
     await writeFile(join(process.env.COAT_EVIDENCE,'ground-surface-replay.json'),JSON.stringify({
-      revision:process.env.COAT_REVISION??'unbound-local',units:'model units',tolerance:GROUND_TOLERANCE,
-      scope:'Deformed sole, sampled lower rim, tail surface and rendered strip vertices. No visual or device acceptance.',
+      revision:process.env.COAT_REVISION??'unbound-local',units:'model units',tolerance:GROUND_TOLERANCE,supportBand:SUPPORT_BAND,plantedSlipLimit:PLANTED_SLIP_LIMIT,
+      scope:'Deformed soles, support height, planted-pad drift, lower rim, tail surface and rendered strip vertices. No visual or device acceptance.',
       cases:rows.length,samples,rows
     },null,2));
   }
