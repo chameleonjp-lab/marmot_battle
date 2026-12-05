@@ -276,11 +276,11 @@ export class ActorCoat {
     if(!this.skinSamplers.has(mesh))this.skinSamplers.set(mesh,new CoatSkin(mesh));
     const sampler=this.skinSamplers.get(mesh);sampler.update(this.skinStamp);return sampler;
   }
-  vertex(i,out,depth=0){
+  vertex(i,out,depth=0,sampler=this.sampler()){
     const {mesh}=this;
     out.fromBufferAttribute(mesh.geometry.attributes.position,i);
     if(depth)out.addScaledVector(local.fromBufferAttribute(mesh.geometry.attributes.normal,i),-depth);
-    return this.sampler().point(i,out,out.x,out.y,out.z);
+    return sampler.point(i,out,out.x,out.y,out.z);
   }
   rootZ(i){return this.sampler().z(i);}
   skinNormalZ(i){
@@ -289,9 +289,10 @@ export class ActorCoat {
   }
   surface(cn, deformed=false){
     const vs=cn.vertices;
-    this.vertex(vs[0],a,deformed?this.state.getX(vs[0]):0);
-    this.vertex(vs[1],b,deformed?this.state.getX(vs[1]):0);
-    this.vertex(vs[2],c,deformed?this.state.getX(vs[2]):0);
+    const sampler=this.sampler();
+    this.vertex(vs[0],a,deformed?this.state.getX(vs[0]):0,sampler);
+    this.vertex(vs[1],b,deformed?this.state.getX(vs[1]):0,sampler);
+    this.vertex(vs[2],c,deformed?this.state.getX(vs[2]):0,sampler);
     n.crossVectors(edge.subVectors(b,a),x.subVectors(c,a)).normalize();
     center.copy(a).multiplyScalar(cn.bary[0]).addScaledVector(b,cn.bary[1]).addScaledVector(c,cn.bary[2]);
     if(deformed){
@@ -521,9 +522,10 @@ export class ActorCoat {
     if(stamp===0){rootStamps.fill(0);this.cardStamp=1;}
     const current=this.cardStamp>>>0;
     this.syncSkin();
+    const sampler=this.sampler();
     const point=(id,out)=>{
       if(rootStamps[id]!==current){
-        this.vertex(id,rootCache[id]??=V(),state.getX(id));
+        this.vertex(id,rootCache[id]??=V(),state.getX(id),sampler);
         rootStamps[id]=current;
       }
       out.copy(rootCache[id]);
@@ -630,8 +632,8 @@ export class DuelCoat {
         const goal=surface.p.clone().add(shift);
         // Reproject only on the connected strip; a far reachable point must not yank the
         // wrist out of the authored pose. The old pin remains the neutral fallback.
-        const cache=new Map();
-        const posed=i=>cache.get(i)??cache.set(i,other.vertex(i,V())).get(i);
+        const cache=new Map(), sampler=other.sampler();
+        const posed=i=>cache.get(i)??cache.set(i,other.vertex(i,V(),0,sampler)).get(i);
         const projected=projectContact(graph,posed,goal,this.active.get(key)?.face,surface.p);
         const contact=mode==='paused'?(this.active.get(key)??cn):projected;
         const travel=relative.clone().sub(previous.last);

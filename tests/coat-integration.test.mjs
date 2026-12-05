@@ -486,8 +486,20 @@ test('batched coat sampling matches native Three skinning after two independent 
         try{
           // Other accessors can be normalised or interleaved. Verify that
           // the generic path agrees without trusting packed storage.
+          const poseQueries=samples.map(i=>{
+            const point=new Vector3().fromBufferAttribute(position,i);
+            const vec=new Vector3().fromBufferAttribute(normal,i);
+            return {point,vec,p:skin.point(i,new Vector3(),...point).toArray(),
+              n:skin.point(i,new Vector3(),...vec,true).toArray(),z:skin.z(i)};
+          });
           skin.raw=null;
           assert.equal(skin.minZ(samples),expected);
+          for(const [k,i] of samples.entries()){
+            const {point,vec,p,n,z}=poseQueries[k];
+            assert.deepEqual(skin.point(i,new Vector3(),...point).toArray(),p);
+            assert.deepEqual(skin.point(i,new Vector3(),...vec,true).toArray(),n);
+            assert.equal(skin.z(i),z);
+          }
         }finally{skin.raw=packed;}
       });
     }

@@ -36,8 +36,21 @@ export class CoatSkin {
     }
   }
   point(i,out,x,y,z,direction=false){
-    const {weight,index,matrix}=this;
+    const {weight,index,matrix,raw}=this;
     let ox=0,oy=0,oz=0;
+    if(raw){
+      const base=i*4, weights=raw.w, joints=raw.j;
+      // Exact same joint order and arithmetic as the accessor path below.
+      for(let k=base;k<base+4;k++){
+        const w=weights[k];
+        if(!w)continue;
+        const m=joints[k]*12;
+        ox+=w*(x*matrix[m]+y*matrix[m+1]+z*matrix[m+2]+(direction?0:matrix[m+3]));
+        oy+=w*(x*matrix[m+4]+y*matrix[m+5]+z*matrix[m+6]+(direction?0:matrix[m+7]));
+        oz+=w*(x*matrix[m+8]+y*matrix[m+9]+z*matrix[m+10]+(direction?0:matrix[m+11]));
+      }
+      return out.set(ox,oy,oz);
+    }
     for(let j=0;j<4;j++){
       const w=weight.getComponent(i,j);
       if(!w)continue;
@@ -71,7 +84,18 @@ export class CoatSkin {
     return min;
   }
   z(i){
-    const {position,weight,index,matrix}=this;
+    const {position,weight,index,matrix,raw}=this;
+    if(raw){
+      const q=i*3, base=i*4, x=raw.p[q],y=raw.p[q+1],z=raw.p[q+2];
+      let value=0;
+      for(let k=base;k<base+4;k++){
+        const w=raw.w[k];
+        if(!w)continue;
+        const m=raw.j[k]*12+8;
+        value+=w*(x*matrix[m]+y*matrix[m+1]+z*matrix[m+2]+matrix[m+3]);
+      }
+      return value;
+    }
     const x=position.getX(i),y=position.getY(i),z=position.getZ(i);
     let value=0;
     for(let j=0;j<4;j++){
