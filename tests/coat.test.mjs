@@ -22,6 +22,27 @@ test('overlapping paws use maximum pressure and releasing one does not erase the
   a.reset();
   assert.equal(a.depth(2), 0);
 });
+test('scratch pressure keeps the first tied direction, respects later release and resets cleanly', () => {
+  const field = new CoatField(4);
+  const paw = (indices, weights, pressure, slide) => ({indices,weights,pressure,slide});
+  const left = paw([0,1], [1,.5], .75, [1,0]);
+  const right = paw([0,2], [1,.5], .75, [-1,1]);
+  const first = field.step(0,[left,right]);
+  assert.deepEqual(first,[0,1,2]);
+  assert.ok(field.slope[0]>0, 'equal later contact must not replace the first direction');
+  assert.equal(field.slope[1],0);
+  assert.ok(field.slope[4]<0 && field.slope[5]>0);
+  const kept = new Float32Array(field.slope);
+  assert.deepEqual(field.step(0,[right]),[], 'repeated stamp must not consume later contact');
+  assert.deepEqual(field.slope, kept);
+  field.step(250,[right]);
+  assert.ok(field.slope[0]<0 && field.slope[1]>0, 'released left must not be retained by the scratch entry');
+  field.reset();
+  assert.deepEqual(field.step(0,[right]),[0,2]);
+  assert.ok(field.slope[0]<0 && field.slope[1]>0);
+  assert.equal(field.slope[2],0);
+});
+
 test('world translation of both bodies is not surface sliding', () => {
   assert.deepEqual(signedSlide([2, 0], [2, 0]), [0, 0]);
   assert.deepEqual(signedSlide([3, -1], [2, 0]), [1, -1]);

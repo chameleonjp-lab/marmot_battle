@@ -612,6 +612,8 @@ export class DuelCoat {
     const targets=[[],[]], effort=[[0,0],[0,0]], links=[];
     if(keyed)for(const [role,a] of this.actors.entries()){
       const other=this.actors[1-role];
+      // Both paws sample the same receiver pose, before either wrist is pinned.
+      let inverse;
       for(const [k,cn] of this.contacts.entries()){
         const paw=match.paws[role][k], limb=a.rig.limbs[cn.name], key=role*2+k;
         const surface=other.surface(cn), pad=padWorld(limb), gap=pad.distanceTo(surface.p);
@@ -621,7 +623,7 @@ export class DuelCoat {
         if(mode!=='paused')this.contacting.add(key);
         const raw=this.before?.[role]?.[k]??pad;
         const graph=this.graphs[k];
-        const inverse=other.rig.actor.matrixWorld.clone().invert();
+        inverse??=other.rig.actor.matrixWorld.clone().invert();
         const relative=raw.clone().applyMatrix4(inverse).sub(surface.p.clone().applyMatrix4(inverse));
         let previous=this.prior.get(key);
         if(!previous)previous={rest:relative,last:relative};
