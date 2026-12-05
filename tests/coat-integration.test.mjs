@@ -750,3 +750,41 @@ test('settled finish stance enters authored walking pose without a cut',()=>{
     }
   }
 });
+
+test('a mixed late round holds all four palms within range through counter, regrip and clash',()=>{
+  for(const hz of [30,60,120])for(const round of [0,1])for(const mirror of [0,1]){
+    const p=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(p.group);
+    const coat=new DuelCoat(p.rigs,{layout,bytes},scene);coat.quality.level=0;
+    p.beforeCoatPin=()=>coat.beforePin();
+    const m=new Match(), covered=new Set();
+    const input=(t,actor,side,action)=>({t,actor:actor^mirror,side:side^mirror,action});
+    const plan=[
+      input(27300,0,0,'guard'),input(27300,0,1,'guard'),
+      input(27350,1,0,'push'),input(27350,1,1,'push'),input(27950,0,0,'up'),
+      input(28650,0,0,'regrip'),input(29050,0,1,'push'),input(29080,1,0,'push'),
+      input(29600,1,1,'guard'),input(29630,0,0,'push'),
+    ];
+    m.advanceTo(27290);
+    for(let f=0,j=0;f<=Math.ceil(2710*hz/1000);f++){
+      const t=Math.min(30000,Math.round(27290+f*1000/hz)), group=[];
+      while(j<plan.length&&plan[j].t<=t)group.push(plan[j++]);
+      m.advanceTo(t,group);if(m.result)break;
+      p.apply('battle',t,m,round);coat.apply('battle',t,m);
+      for(const [actor,a] of coat.actors.entries()){
+        for(const sole of ['FL','FR','HL','HR'])
+          assert.ok(a.soleZ(sole)>=-1e-4,JSON.stringify({hz,round,mirror,actor,t,sole,z:a.soleZ(sole)}));
+        assert.ok(a.tailMinimumZ()>=-1e-4);
+        for(const [slot,c] of coat.contacts.entries()){
+          const key=actor*2+slot,patch=coat.active.get(key);
+          if(!patch||!['push','guard','return','caught'].includes(m.paws[actor][slot].mode))continue;
+          covered.add(key);
+          const gap=padWorld(a.rig.limbs[c.name]).distanceTo(coat.actors[1-actor].surface(patch,true).p);
+          assert.ok(gap<=LENGTH*.008,JSON.stringify({hz,round,mirror,t,key,gap}));
+        }
+      }
+    }
+    assert.equal(covered.size,4);
+    assert.deepEqual(m.result,{winner:mirror,reason:'time'});
+    for(const type of ['counter','regrip','clash'])assert.ok(m.events.some(e=>e.type===type),type);
+  }
+});

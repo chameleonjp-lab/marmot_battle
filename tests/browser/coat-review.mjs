@@ -14,7 +14,11 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
   import {contactPressure} from './src/view/coat.js';
   import {Arena} from './src/view/marmots.js';
   import {Match} from './src/battle/match.js';
+  import {Opponent} from './src/battle/opponent.js';
   import './src/app.js';
+  // Only the framing fixture uses an opponent that takes no actions, so a
+  // real 0–0 deadline necessarily enters overtime in this browser context.
+  if(location.pathname.startsWith('/framing-overtime/'))Opponent.prototype.through=()=>[];
   const draw=Arena.prototype.draw;
   const phase=location.pathname.includes('/fur/')?'fur':location.pathname.includes('/base/')?'base':'full';
   let furBudget=768;
@@ -668,20 +672,36 @@ try{
     const frames=[];
     for(const [width,height] of [[402,700],[700,402],[852,393]]){
       const page=await b.newPage({viewport:{width,height},locale:'ja-JP',hasTouch:true});
-      await start(page,'full');
+      const forceOvertime=width===852;
+      await start(page,forceOvertime?'framing-overtime':'full');
       const time=new Date('2026-12-04T14:00:00Z');await page.clock.install({time});await page.clock.pauseAt(new Date(time.valueOf()+2000));
       await page.locator('#start').dispatchEvent('click');
       await page.getByRole('button',{name:'導入を飛ばす'}).dispatchEvent('click');
-      await page.clock.fastForward(31000);
-      assert.equal(await page.locator('#game').getAttribute('data-mode'),'finish');
+      const getMode=()=>page.locator('#game').getAttribute('data-mode');
+      assert.equal(await getMode(),'battle');
+      // fastForward fires a pending animation frame once. It does not
+      // traverse the app's intermediate regroup or overtime state for us.
+      // Begin near the deadline, then keep sampling bounded time steps
+      // until the real end is observed, including a possible overtime.
+      await page.clock.fastForward(29500);
+      const transitions=[];
+      for(let elapsed=29500;elapsed<43500;elapsed+=250){
+        const current=await getMode();
+        if(transitions.at(-1)?.mode!==current)transitions.push({elapsed,mode:current});
+        if(current==='finish')break;
+        assert.ok(['battle','regroup'].includes(current),JSON.stringify(transitions));
+        await page.clock.fastForward(250);
+      }
+      assert.equal(await getMode(),'finish',JSON.stringify(transitions));
+      if(forceOvertime)assert.deepEqual(transitions.map(r=>r.mode),['battle','regroup','battle','finish']);
       for(const mode of ['finish','result']){
         if(mode==='result'){
-          await page.clock.fastForward(2400);
-          assert.equal(await page.locator('#game').getAttribute('data-mode'),'result');
+          for(let i=0;i<12&&await getMode()==='finish';i++)await page.clock.fastForward(250);
+          assert.equal(await getMode(),'result',JSON.stringify(transitions));
         }
         for(const winner of [0,1,null])for(const t of (mode==='finish'?[250,1000,1700,2100]:[2160,2480,3130])){
           const r=await page.evaluate(([mode,t,winner])=>sceneFraming(mode,0,t,winner),[mode,t,winner]);
-          frames.push({width,height,mode,t,winner,...r});
+          frames.push({width,height,mode,t,winner,transitions,...r});
           if(winner===1&&t===(mode==='finish'?1700:2480))await page.screenshot({path:dest+'/'+mode+'-'+width+'.png'});
         }
       }
