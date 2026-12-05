@@ -136,7 +136,15 @@ export class DuelPose {
       frame = frame + f * (manifest.clips[id].frames - 1 - frame);
       stand = 1 - f;
     } else if (fighting) {
-      const latest = match.events.filter((e) => e.type === 'clash' && t - e.t < 530);
+      const latest = [];
+      // All older entries are outside the animation window. Recover the
+      // chronological order for the existing first-clash animation clock.
+      for(let i=match.events.length-1;i>=0;i--){
+        const e=match.events[i];
+        if(t-e.t>=530)break;
+        if(e.type==='clash')latest.push(e);
+      }
+      latest.reverse();
       if (
         latest.some((e) =>
           latest.some((other) => other.contact !== e.contact && Math.abs(other.t - e.t) <= 120),

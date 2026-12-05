@@ -28,9 +28,13 @@ function compactCoatRanges(ranges){
 
 export function contactPressure(match,role,k){
   const paw=match.paws[role][k], contact=role===0?k:1-k;
-  const impact=match.events.findLast(e=>e.contact===contact && match.now-e.t<90 &&
-    (e.type==='clash'||(e.actor===role&&['hit','counter'].includes(e.type))));
-  if(impact)return 1;
+  // Match.emit appends at the current, monotonically advancing match time;
+  // overtime clears the history. An old event cannot add impact pressure.
+  for(let i=match.events.length-1;i>=0;i--){
+    const e=match.events[i];
+    if(match.now-e.t>=90)break;
+    if(e.contact===contact&&(e.type==='clash'||(e.actor===role&&(e.type==='hit'||e.type==='counter'))))return 1;
+  }
   const age=Math.max(0,match.now-paw.since);
   if(paw.mode==='push')return .15+.70*clamp(age/500);
   if(paw.mode==='guard'||paw.mode==='return')return .35;

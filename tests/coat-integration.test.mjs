@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {readFile,mkdir,writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
 import {gunzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
 import {Scene,Vector3} from 'three';
@@ -80,6 +81,32 @@ test('a hit remains a short pressure pulse after the rules transition the paw to
   assert.equal(contactPressure(m,0,1),1);
   assert.notEqual(contactPressure(m,0,0),1);
   assert.notEqual(contactPressure(m,1,0),1);
+});
+
+test('the pressure history window matches the full scan on four paws, including cutoff and overtime',async()=>{
+  const {contactPressure}=await import('../src/view/coat.js');
+  const m=new Match();
+  const events=[
+    {t:20000,type:'hit',actor:0,contact:0}, {t:20001,type:'counter',actor:1,contact:1},
+    {t:20001,type:'clash',actor:0,contact:1}, {t:20007,type:'move',actor:null,contact:null},
+  ];
+  for(let t=0;t<20000;t+=50)m.events.push({t,type:'guard',actor:t%2,contact:t%2});
+  const modes=['free','recover','push','guard','return','caught','regrip'];
+  for(let now=20000;now<=20100;now++){
+    m.now=now;
+    while(events[0]?.t<=now)m.events.push(events.shift());
+    for(const mode of modes)for(const role of [0,1])for(const k of [0,1]){
+      Object.assign(m.paws[role][k],{mode,since:now-150});
+      const contact=role===0?k:1-k;
+      const impact=m.events.findLast(e=>e.contact===contact && now-e.t<90 &&
+        (e.type==='clash'||(e.actor===role&&['hit','counter'].includes(e.type))));
+      const expected=impact?1:({push:.15+.7*.3,guard:.35,return:.35,caught:.15})[mode]??0;
+      assert.equal(contactPressure(m,role,k),expected,{now,mode,role,k});
+    }
+  }
+  m.phase='regroup';m.overtime();
+  assert.equal(m.events.length,0);
+  assert.equal(contactPressure(m,0,0),0);
 });
 
 test('mirrored trial keeps winner, position, return counts and events with either rendering mode',()=>{
@@ -305,16 +332,20 @@ test('sampled game phases: compare feet/pad slip and tail clearance with the sam
             refs.set(key,prior);
           }else refs.delete(role+'-'+leg);
         }
-        for(let k=0;k<a.floor.length;k+=3){
+        for(let k=0;k<a.floor.length;k++){
           const i=a.floor[k];
-          if(bytes[i*6]!==5)out.minimumRim=Math.min(out.minimumRim,a.vertex(i,v).z);
+          if(bytes[i*6]!==5)out.minimumRim=Math.min(out.minimumRim,a.vertex(i,v,a.state.getX(i)).z);
         }
       });
     }
     snapshots.push(out);
   }
   console.log('Ground samples (model units):',JSON.stringify({snapshots,maxTailIncrease,plantedSlipPercentL:maxSlip/LENGTH*100}));
-  assert.ok(snapshots.every(r=>Number.isFinite(r.minimumTail)&&Number.isFinite(r.minimumRim)&&Number.isFinite(r.minimumPad)&&Number.isFinite(r.minimumSole)&&r.minimumSole>=-1e-4));
+  for(const row of snapshots){
+    for(const key of ['minimumTail','minimumRim','minimumPad','minimumSole']){
+      assert.ok(Number.isFinite(row[key])&&row[key]>=-1e-4,JSON.stringify(row));
+    }
+  }
   assert.ok(maxTailIncrease<.0002);
   assert.ok(maxSlip<=LENGTH*.005);
 });
@@ -751,40 +782,116 @@ test('settled finish stance enters authored walking pose without a cut',()=>{
   }
 });
 
-test('a mixed late round holds all four palms within range through counter, regrip and clash',()=>{
-  for(const hz of [30,60,120])for(const round of [0,1])for(const mirror of [0,1]){
+const GROUND_TOLERANCE=1e-4;
+const assertGroundClearance=(z,diagnostic)=>{
+  assert.ok(Number.isFinite(z)&&z>=-GROUND_TOLERANCE,JSON.stringify({...diagnostic,z}));
+};
+test('ground clearance rejects finite below-floor tail, rim and fur data',()=>{
+  for(const [type,z] of [['tail',-.2],['rim',-.3],['furCorner',-.001],['sole',NaN]]){
+    assert.throws(()=>assertGroundClearance(z,{type}),new RegExp(type));
+  }
+  for(const z of [-GROUND_TOLERANCE,0,1])assert.doesNotThrow(()=>assertGroundClearance(z,{type:'rim'}));
+});
+
+test('mixed play and overtime keep the deformed ground surfaces clear through result',async()=>{
+  // A distance tolerance in model units, not a visual or floating acceptance.
+  const rows=[];
+  const sample=(first,last,hz,fn)=>{
+    const moments=new Set([first,last]);
+    for(let i=1;first+i*1000/hz<last;i++)moments.add(Math.round(first+i*1000/hz));
+    for(const t of [...moments].sort((a,b)=>a-b))fn(t);
+  };
+  for(const route of ['win','overtime'])for(const hz of [30,60,120])for(const round of [0,1])for(const mirror of [0,1]){
     const p=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(p.group);
-    const coat=new DuelCoat(p.rigs,{layout,bytes},scene);coat.quality.level=0;
+    const coat=new DuelCoat(p.rigs,{layout,bytes},scene), m=new Match(), covered=new Set();
     p.beforeCoatPin=()=>coat.beforePin();
-    const m=new Match(), covered=new Set();
+    // Fixed high budget even in CPU-only runners. Scan every visible strip corner.
+    coat.quality.level=768;coat.quality.sample=()=>{};
+    const row={route,hz,round,mirror,phase:{},maxLoadedGapPercentL:0};
     const input=(t,actor,side,action)=>({t,actor:actor^mirror,side:side^mirror,action});
-    const plan=[
+    const plan=route==='win'?[
       input(27300,0,0,'guard'),input(27300,0,1,'guard'),
       input(27350,1,0,'push'),input(27350,1,1,'push'),input(27950,0,0,'up'),
       input(28650,0,0,'regrip'),input(29050,0,1,'push'),input(29080,1,0,'push'),
       input(29600,1,1,'guard'),input(29630,0,0,'push'),
-    ];
-    m.advanceTo(27290);
-    for(let f=0,j=0;f<=Math.ceil(2710*hz/1000);f++){
-      const t=Math.min(30000,Math.round(27290+f*1000/hz)), group=[];
-      while(j<plan.length&&plan[j].t<=t)group.push(plan[j++]);
-      m.advanceTo(t,group);if(m.result)break;
-      p.apply('battle',t,m,round);coat.apply('battle',t,m);
+    ]:[input(29700,0,0,'regrip'),input(29700,1,1,'regrip')];
+    const probe=new Vector3();
+    const feet=['FL','FR','HL','HR'];
+    const expectedStages=[];
+    const measured=(stage,mode,t)=>{
+      if(expectedStages.at(-1)!==stage)expectedStages.push(stage);
+      const stats=row.phase[stage]??={samples:0,min:{}};
+      stats.samples++;
+      const check=(type,z,actor,detail)=>{
+        if(!stats.min[type]||z<stats.min[type].z)stats.min[type]={z,actor,t,detail};
+        if(!Number.isFinite(z)||z<-GROUND_TOLERANCE)assertGroundClearance(z,{route,hz,round,mirror,stage,t,type,actor,detail});
+      };
+      p.apply(mode,t,m,round);coat.apply(mode,t,m);
       for(const [actor,a] of coat.actors.entries()){
-        for(const sole of ['FL','FR','HL','HR'])
-          assert.ok(a.soleZ(sole)>=-1e-4,JSON.stringify({hz,round,mirror,actor,t,sole,z:a.soleZ(sole)}));
-        assert.ok(a.tailMinimumZ()>=-1e-4);
+        for(const name of feet)check('sole',a.soleZ(name),actor,name);
+        check('tail',a.tailMinimumZ(),actor);
+        let rim=Infinity,index=-1;
+        for(const id of a.floor)if(bytes[id*6]!==5){
+          const z=a.vertex(id,probe,a.state.getX(id)).z;
+          if(z<rim){rim=z;index=id;}
+        }
+        check('rim',rim,actor,index);
+        let corner=Infinity,vertex=-1;
+        for(let i=0;i<a.card.geometry.drawRange.count/6*4;i++){
+          const z=a.cardP.getZ(i);
+          if(z<corner){corner=z;vertex=i;}
+        }
+        check('furCorner',corner,actor,vertex);
+        if(stage!=='battle')continue;
         for(const [slot,c] of coat.contacts.entries()){
           const key=actor*2+slot,patch=coat.active.get(key);
           if(!patch||!['push','guard','return','caught'].includes(m.paws[actor][slot].mode))continue;
           covered.add(key);
           const gap=padWorld(a.rig.limbs[c.name]).distanceTo(coat.actors[1-actor].surface(patch,true).p);
-          assert.ok(gap<=LENGTH*.008,JSON.stringify({hz,round,mirror,t,key,gap}));
+          row.maxLoadedGapPercentL=Math.max(row.maxLoadedGapPercentL,gap/LENGTH*100);
+          assert.ok(gap<=LENGTH*.008,JSON.stringify({route,hz,round,mirror,t,key,gap}));
         }
       }
+    };
+    if(route==='win'&&mirror===0){
+      sample(0,800,hz,t=>measured('home','home',t));
+      sample(0,3399,hz,t=>measured('intro','intro',t));
     }
-    assert.equal(covered.size,4);
-    assert.deepEqual(m.result,{winner:mirror,reason:'time'});
-    for(const type of ['counter','regrip','clash'])assert.ok(m.events.some(e=>e.type===type),type);
+    m.advanceTo(27290);
+    let j=0;
+    sample(27290,29999,hz,t=>{
+      const group=[];
+      while(j<plan.length&&plan[j].t<=t)group.push(plan[j++]);
+      m.advanceTo(t,group);
+      measured('battle','battle',t);
+    });
+    m.advanceTo(30000);
+    if(route==='overtime'){
+      assert.equal(m.phase,'regroup');
+      sample(0,1249,hz,t=>measured('regroup','regroup',t));
+      m.overtime();p.reset();coat.reset();
+      sample(0,7999,hz,t=>{m.advanceTo(t);measured('overtime','battle',t);});
+      m.advanceTo(8000);
+      assert.deepEqual(m.result,{winner:null,reason:'draw'});
+    }else{
+      assert.equal(covered.size,4,JSON.stringify({route,hz,round,mirror,covered:[...covered],gaps:row.maxLoadedGapPercentL}));
+      assert.deepEqual(m.result,{winner:mirror,reason:'time'});
+      for(const type of ['counter','regrip','clash'])assert.ok(m.events.some(e=>e.type===type),type);
+    }
+    sample(0,2799,hz,t=>measured('finish','finish',t));
+    measured('result','result',2800);
+    const end=route==='overtime'?['battle','regroup','overtime','finish','result']:['battle','finish','result'];
+    assert.deepEqual(expectedStages,route==='win'&&mirror===0?['home','intro',...end]:end);
+    rows.push(row);
+  }
+  const samples=rows.reduce((n,r)=>n+Object.values(r.phase).reduce((v,x)=>v+x.samples,0),0);
+  console.log('Absolute ground surface replay:',JSON.stringify({cases:rows.length,samples}));
+  if(process.env.COAT_EVIDENCE){
+    await mkdir(process.env.COAT_EVIDENCE,{recursive:true});
+    await writeFile(join(process.env.COAT_EVIDENCE,'ground-surface-replay.json'),JSON.stringify({
+      revision:process.env.COAT_REVISION??'unbound-local',units:'model units',tolerance:GROUND_TOLERANCE,
+      scope:'Deformed sole, sampled lower rim, tail surface and rendered strip vertices. No visual or device acceptance.',
+      cases:rows.length,samples,rows
+    },null,2));
   }
 });
