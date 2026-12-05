@@ -26,6 +26,14 @@ function compactCoatRanges(ranges){
   ranges.length=last+1;
 }
 
+// Visual-only groom response. It must settle promptly when a different
+// forepaw takes the load; the receiving skin and physical coat decay stay intact.
+export function visualPawLoad(old,goal,dt){
+  if(dt<=0)return old;
+  const next=goal+(old-goal)*2**(-dt/(goal>old?52:36));
+  return next<.005?0:next;
+}
+
 export function contactPressure(match,role,k){
   const paw=match.paws[role][k], contact=role===0?k:1-k;
   // Match.emit appends at the current, monotonically advancing match time;
@@ -258,8 +266,7 @@ export class ActorCoat {
     if(dt<=0)return;
     for(let i=0;i<2;i++){
       const old=this.load.value.getComponent(i);
-      const next=goal[i]+(old-goal[i])*2**(-dt/(goal[i]>old?52:92));
-      this.load.value.setComponent(i,next<.005?0:next);
+      this.load.value.setComponent(i,visualPawLoad(old,goal[i],dt));
     }
   }
   update(t,paws){

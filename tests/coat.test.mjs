@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { visualPawLoad } from '../src/view/coat.js';
 import { CoatField, MAX_DEPTH, signedSlide } from '../src/view/coat-field.js';
 
 test('overlapping paws use maximum pressure and releasing one does not erase the other', () => {
@@ -45,5 +46,20 @@ test('slide transport is invariant across an irregular triangulation', async () 
     }
     for(const [y,z] of xyz){assert.ok(Math.abs(y-delta.y)<1e-12);assert.ok(Math.abs(z-delta.z)<1e-12);}
     const p=points[0];assert.deepEqual(bindSlide([p,p,p],[p,p,p],velocities),[0,0]);
+  }
+});
+
+test('visual forepaw load separates a handoff at 30, 60 and 120 Hz', () => {
+  for(const hz of [30,60,120]){
+    let released=1, pressed=0;
+    for(let i=0;i<hz/10;i++){
+      released=visualPawLoad(released,0,1000/hz);
+      pressed=visualPawLoad(pressed,1,1000/hz);
+    }
+    // After one tenth of a second the released limb no longer dominates
+    // the display while activation of the newly loaded limb is unchanged.
+    assert.ok(released<.15);
+    assert.ok(Math.abs(pressed-(1-2**(-100/52)))<1e-12);
+    assert.equal(visualPawLoad(released,1,0),released);
   }
 });
