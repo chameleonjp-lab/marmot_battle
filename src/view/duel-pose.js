@@ -20,6 +20,7 @@ const REJOIN_MS = 1250;
 const REJOIN_IN_MS = 360;
 const REJOIN_OUT_MS = 290;
 const FINISH_IN_MS = 175;
+const FINISH_WALK_BLEND_MS = 130;
 const INTRO_END_MS = 3000;
 const INTRO_BLEND_MS = 280;
 const WALK_END_MS = 920;
@@ -200,7 +201,14 @@ export class DuelPose {
           eats = winner === role || winner === null,
           dir = role === 0 ? -1 : 1;
         const f = ease((elapsed - 1050) / 800);
-        if(f<1)sample(rig,clips.walk,0,((elapsed-1050)*.06)%60,1);
+        const walkAge = elapsed - 1050;
+        const entry = walkAge < FINISH_WALK_BLEND_MS ? {
+          positionZ: rig.actor.position.z,
+          rotation: rig.actor.quaternion.clone(),
+          pelvis: rig.bones[0].position.clone(),
+          joints: rig.bones.map(bone => bone.quaternion.clone()),
+        } : null;
+        if(f<1)sample(rig,clips.walk,0,(walkAge*.06)%60,1);
         else {
           const idleAge=elapsed-1850;
           if(idleAge<135){
@@ -221,6 +229,15 @@ export class DuelPose {
           y + ((eats ? -96 : 20) - y) * f,
           0,
         );
+        if (entry) {
+          // The resolved stance and the first walking clip frame differ.
+          // Blend only their presentation; keep the authored walk clock and route.
+          const stance = 1 - ease(walkAge / FINISH_WALK_BLEND_MS);
+          rig.actor.position.z = entry.positionZ * stance;
+          rig.actor.quaternion.slerp(entry.rotation, stance);
+          rig.bones[0].position.lerp(entry.pelvis, stance);
+          rig.bones.forEach((bone,i)=>bone.quaternion.slerp(entry.joints[i],stance));
+        }
         if (eats) {
           const goals = this.targets[role];
           for (const limb of names) padWorld(rig.limbs[limb], goals[limb]);

@@ -713,3 +713,40 @@ test('bilateral block, single release and end of the remaining hold leave no idl
     assert.equal(row.holding[0],0,JSON.stringify(row));
   }
 });
+
+test('match exit discards all four surface anchors without carrying them into the next pose',()=>{
+  for(const path of ['regroup','finish']){
+    const pose=new DuelPose({template,manifest,clips}),scene=new Scene();scene.add(pose.group);
+    const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);
+    pose.beforeCoatPin=()=>coat.beforePin();
+    const m=new Match();
+    if(path==='finish') m.advanceTo(29500,[{actor:0,side:0,action:'push',t:29500}]);
+    m.advanceTo(29983);pose.apply('battle',m.now,m,0);coat.apply('battle',m.now,m);
+    assert.equal(coat.contacting.size,4);assert.equal(coat.active.size,4);assert.equal(coat.prior.size,4);
+    m.advanceTo(30000);assert.equal(path==='finish',Boolean(m.result));
+    pose.apply(path,0,m,0);coat.apply(path,0,m);
+    assert.equal(coat.contacting.size,0);assert.equal(coat.active.size,0);assert.equal(coat.prior.size,0);
+    assert.equal(coat.before,null);
+  }
+});
+
+test('settled finish stance enters authored walking pose without a cut',()=>{
+  const m=new Match();m.advanceTo(30000);m.overtime();m.advanceTo(8000);
+  const pose=new DuelPose({template,manifest,clips}), scene=new Scene();scene.add(pose.group);
+  const coat=new DuelCoat(pose.rigs,{layout,bytes},scene);
+  const probes=['head','scapulaL','scapulaR','palmL','palmR','footL','footR'];
+  for(const round of [0,1,2,3]){
+    pose.reset();coat.reset();
+    const frame=t=>{
+      pose.apply('finish',t,m,round);coat.apply('finish',t,m);
+      return pose.rigs.flatMap(r=>probes.map(n=>r.byName[n].getWorldPosition(new Vector3())));
+    };
+    const before=frame(1049),after=frame(1050);
+    const jump=Math.max(...before.map((p,i)=>p.distanceTo(after[i])));
+    assert.ok(jump<.10,'finish stance to walk '+round+' cut '+jump);
+    for(let t=1051;t<=1190;t+=4){
+      frame(t);
+      for(const a of coat.actors)for(const leg of ['FL','FR','HL','HR']) assert.ok(a.soleZ(leg)>=-1e-4);
+    }
+  }
+});

@@ -536,7 +536,14 @@ export class DuelCoat {
     const time=keyed?match.now:elapsed;
     const family=keyed?'battle':mode==='result'?'finish':mode;
     const dt=this.mode===family && mode!=='paused' ? clamp(time-this.last,0,250):0;
-    if(this.mode!==family)this.actors.forEach(a=>{a.previousPelvis=null;});
+    if(this.mode!==family){
+      this.actors.forEach(a=>{a.previousPelvis=null;});
+      if(!keyed){
+        // The body can keep the visible fur decay after the match, but the
+        // four surface anchors no longer represent physical paw contacts.
+        this.contacting.clear();this.active.clear();this.prior.clear();this.before=null;
+      }
+    }
     this.mode=family;this.last=time;this.t+=dt;
     const biting=(mode==='finish'||mode==='result')&&elapsed>=1460;
     this.actors.forEach(a=>{
