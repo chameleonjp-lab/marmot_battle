@@ -38,7 +38,8 @@ let origin = performance.now(),
   renderBlockedSince = null;
 let suspendedScene = null;
 let sceneFailure = false,
-  contextLost = false;
+  contextLost = false,
+  pageSuspended = false;
 const prepareWakeups=new Set();
 function wakePrepare(){
   for(const wake of prepareWakeups)wake();
@@ -198,7 +199,7 @@ async function prepare(ticket) {
   if (ticket !== generation) return false;
   // A context lost during loading is recoverable; don't convert a valid
   // asset load into an error or start a stale match after the owner leaves.
-  while(contextLost){
+  while(contextLost || pageSuspended){
     await new Promise(wake=>prepareWakeups.add(wake));
     if(ticket!==generation)return false;
   }
@@ -290,7 +291,7 @@ function pause() {
   change('paused');
 }
 function inputSuspended() {
-  return document.hidden || contextLost;
+  return document.hidden || contextLost || pageSuspended;
 }
 function resume() {
   if (mode !== 'paused' || inputSuspended()) return;
@@ -391,12 +392,27 @@ matchMedia('(orientation: portrait)').addEventListener('change', interrupted);
 // while WebGL recovers. In particular it cannot spend the finish animation.
 function syncRenderClock() {
   const now = performance.now();
-  if (document.hidden || contextLost) renderBlockedSince ??= now;
+  if (inputSuspended()) renderBlockedSince ??= now;
   else if (renderBlockedSince !== null) {
     entered += Math.max(0, now - renderBlockedSince);
     renderBlockedSince = null;
   }
 }
+// Safari/Chromium can freeze a history entry independently of the tab's
+// visibility. Keep one interruption interval even if both signals arrive.
+window.addEventListener('pagehide', () => {
+  if (pageSuspended) return;
+  pageSuspended = true;
+  syncRenderClock();
+  interrupted();
+});
+window.addEventListener('pageshow', () => {
+  if (!pageSuspended) return;
+  pageSuspended = false;
+  syncRenderClock();
+  arena?.invalidateFrozenView();
+  wakePrepare();
+});
 document.addEventListener('visibilitychange', () => {
   syncRenderClock();
   if (document.hidden) interrupted();
@@ -480,7 +496,7 @@ function position(el, xy, dx = 0, dy = 0) {
 let lastDraw = 0;
 function frame(now) {
   requestAnimationFrame(frame);
-  if (document.hidden || contextLost) return;
+  if (inputSuspended()) return;
   let elapsed = now - entered;
   if (mode === 'intro' && elapsed >= 3000) {
     begin(false);

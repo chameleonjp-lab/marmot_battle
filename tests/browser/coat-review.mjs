@@ -89,9 +89,11 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     const activeCoat=!!arena?.coat;
     if(!globalThis.isSecureContext)throw Error('Trusted HTTPS or loopback required');
     if(activeCoat!==(phase!=='base'))throw Error('Expected coat was not loaded or base includes coat');
-    locked=true;
-    furBudget=budget;
-    if(arena.coat){arena.coat.quality.sample=()=>{};arena.coat.quality.level=budget;}
+    if(locked)throw Error('A diagnostic is already using the renderer');
+    if(document.querySelector('#game').dataset.mode!=='home')throw Error('Return to Home before measuring');
+    const quality=arena.coat?.quality;
+    const previous=quality?{sample:quality.sample,level:quality.level,fade:quality.fade??null}:null;
+    const previousBudget=furBudget;
     const initial={width:innerWidth,height:innerHeight,dpr:devicePixelRatio};
     const intervals=[],latencies=[];
     const excerptMs=9000;
@@ -105,6 +107,9 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     const canvas=arena.canvas;
     const lost=()=>abort('WebGL context lost');
     if(!arena.renderer.getContext()||arena.renderer.getContext().isContextLost())throw Error('WebGL unavailable');
+    locked=true;
+    furBudget=budget;
+    if(quality){quality.sample=()=>{};quality.level=budget;quality.fade=null;}
     document.addEventListener('visibilitychange',invalidate);
     window.addEventListener('resize',resized);
     window.addEventListener('pagehide',pageHidden);
@@ -115,6 +120,7 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
         const tick=stamp=>{
           if(document.hidden || initial.width!==innerWidth || initial.height!==innerHeight || initial.dpr!==devicePixelRatio)
             return reject(Error('document hidden or viewport changed'));
+          if(document.querySelector('#game').dataset.mode!=='home')return reject(Error('Home left during benchmark'));
           start??=stamp;
           const age=stamp-start;
           const cycle=Math.floor(age/excerptMs),elapsed=Math.round(age-cycle*excerptMs);
@@ -161,6 +167,14 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
       window.removeEventListener('resize',resized);
       window.removeEventListener('pagehide',pageHidden);
       canvas.removeEventListener('webglcontextlost',lost);
+      arena.reset();
+      if(quality){
+        quality.sample=previous.sample;
+        quality.level=previous.level;
+        quality.fade=previous.fade;
+      }
+      furBudget=previousBudget;
+      locked=false;
     }
   };
   window.sceneFraming=(mode,round,t,winner=null)=>{
@@ -1006,6 +1020,44 @@ try{
     }
     await writeFile(dest+'/finish-restore.json',JSON.stringify({revision,cases},null,2));
     for(const c of cases){assert.equal(c.early,'finish',JSON.stringify(c));assert.equal(c.late,'result',JSON.stringify(c));}
+  }else if(mode==='history-lifecycle'){
+    const cases=[];
+    for(const [width,height] of [[402,700],[700,402]]){
+      for(const scene of ['intro','battle','finish']){
+        const page=await b.newPage({viewport:{width,height},locale:'ja-JP'});
+        await start(page,'full');
+        await page.clock.install({time:new Date('2026-12-04T14:00:00Z')});
+        await page.clock.pauseAt(new Date('2026-12-04T14:00:02Z'));
+        const current=()=>page.locator('#game').getAttribute('data-mode');
+        await page.locator('#start').dispatchEvent('click');
+        await page.waitForSelector('#game[data-mode=intro]');
+        if(scene!=='intro')await page.getByRole('button',{name:'導入を飛ばす'}).dispatchEvent('click');
+        if(scene==='finish')await page.clock.fastForward(31000);
+        assert.equal(await current(),scene);
+        await page.clock.fastForward(200);
+        const time=await page.locator('#time').textContent();
+        await page.evaluate(()=>dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})));
+        const hidden=await current();
+        await page.clock.fastForward(5000);
+        const old=await current();
+        await page.evaluate(()=>dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+        await page.clock.fastForward(200);
+        const shown=await current();
+        const remaining=await page.locator('#time').textContent();
+        const resumed=scene==='finish'?null:await page.locator('#options button.primary').count();
+        cases.push({width,height,scene,hidden,old,shown,time,remaining,resumed});
+        await page.close();
+      }
+    }
+    await writeFile(dest+'/history-lifecycle.json',JSON.stringify({revision,cases},null,2));
+    for(const c of cases){
+      const expected=c.scene==='finish'?'finish':'paused';
+      assert.equal(c.hidden,expected,JSON.stringify(c));
+      assert.equal(c.old,expected,JSON.stringify(c));
+      assert.equal(c.shown,expected,JSON.stringify(c));
+      if(c.scene==='battle')assert.equal(c.remaining,c.time,JSON.stringify(c));
+      if(c.scene==='intro')assert.equal(c.resumed,1,JSON.stringify(c));
+    }
   }else if(mode==='perf-interrupt'){
     const page=await b.newPage({viewport:{width:402,height:700},locale:'ja-JP'});
     await start(page,'full');
@@ -1016,6 +1068,8 @@ try{
         // Even an interruption that ends before the next frame must invalidate the trial.
         target.dispatchEvent(new Event(type));
         errors.push(await run.then(()=>null,e=>e.message));
+        if(type==='pagehide')window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+        if(type==='webglcontextlost')target.dispatchEvent(new Event('webglcontextrestored'));
       }
       return errors;
     });
@@ -1026,6 +1080,18 @@ try{
       finally{window.coatDrawnCards=original;}
     });
     assert.equal(wrongBudget,'Actual rendered coat budget differs from the requested trial');
+    const overlap=await page.evaluate(async()=>{
+      const first=runCoatBenchmark(30000,256);
+      const duplicate=await runCoatBenchmark(30000,0).then(()=>null,e=>e.message);
+      dispatchEvent(new Event('resize'));
+      return [duplicate,await first.then(()=>null,e=>e.message),coatStats().level];
+    });
+    assert.deepEqual(overlap,['A diagnostic is already using the renderer','viewport changed',768]);
+    await page.locator('#start').click();
+    await page.getByRole('button',{name:'導入を飛ばす'}).click();
+    await page.waitForFunction(()=>coatStats().trace.at(-1)?.mode==='battle');
+    const battleGuard=await page.evaluate(()=>runCoatBenchmark(500,768).then(()=>null,e=>e.message));
+    assert.equal(battleGuard,'Return to Home before measuring');
     await page.close();
     const failedPreflight=[];
     for(const kind of ['no-secure-context','invalid-coat-digest']){
@@ -1044,7 +1110,7 @@ try{
       await broken.close();
     }
     assert.deepEqual(failedPreflight,['Trusted HTTPS or loopback required','Expected coat was not loaded or base includes coat']);
-    await writeFile(dest+'/perf-interrupt.json',JSON.stringify({revision,outcome,wrongBudget,failedPreflight}));
+    await writeFile(dest+'/perf-interrupt.json',JSON.stringify({revision,outcome,wrongBudget,overlap,battleGuard,failedPreflight}));
   }else if(mode==='perf'){
     const rows=[];
     for(const [width,height] of [[402,700],[700,402]])for(let trial=1;trial<=Number(process.env.COAT_TRIALS??3);trial++)for(let slot=0;slot<3;slot++){
