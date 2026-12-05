@@ -11,6 +11,7 @@ await mkdir(dest,{recursive:true});
 const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
   import {Vector3,Scene,BufferGeometry,Float32BufferAttribute,Mesh,ShaderMaterial,WebGLRenderTarget,LinearSRGBColorSpace,SRGBColorSpace,FrontSide,DoubleSide} from 'three';
   import {contactPatch} from './src/view/coat-surface.js';
+  import {CoatField} from './src/view/coat-field.js';
   import {contactPressure} from './src/view/coat.js';
   import {Arena} from './src/view/marmots.js';
   import {Match} from './src/battle/match.js';
@@ -340,6 +341,90 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
       return result;
     }finally{renderer.setRenderTarget(original);renderer.autoClear=auto;target.dispose();shade.dispose();}
   };
+  // Re-run only the receiver's material response, without one palm's pressure
+  // history. Do not re-pose either animal, change the camera or expose hidden geometry.
+  window.trackCoatAttribution=()=>{
+    const {coat}=arena;
+    return coat.actors.map((actor,i)=>{
+      const live=actor.field, role=1-i;
+      const independent=[new CoatField(live.pressure.length),new CoatField(live.pressure.length)];
+      const update=actor.update.bind(actor), reset=live.reset.bind(live);
+      live.reset=()=>{independent.forEach(f=>f.reset());return reset();};
+      actor.update=(t,paws)=>{
+        const keys=[0,1].filter(k=>coat.active.has(role*2+k)&&contactPressure(clip,role,k)>0);
+        if(keys.length!==paws.length)throw Error('Cannot associate exact pressure events with their paws');
+        independent.forEach((f,k)=>f.step(t,paws.filter((p,j)=>keys[j]!==k)));
+        return update(t,paws);
+      };
+      return independent;
+    });
+  };
+  let attribution;
+  window.enableCoatAttribution=()=>{attribution=trackCoatAttribution();};
+  window.measureActualCoat=(key,forceControl=false)=>{
+    const {renderer,scene,camera,coat}=arena, actor=coat.actors[1-(key>>1)];
+    const substitute=attribution[1-(key>>1)][key%2];
+    const state=actor.state, original=state.array.slice();
+    const budget=actor.card.geometry.drawRange.count/6;
+    const cards=actor.cardP.array.slice(), normals=actor.cardN.array.slice();
+    const target=new WebGLRenderTarget(renderer.domElement.width,renderer.domElement.height,
+      {samples:Math.min(4,renderer.capabilities.maxSamples)});
+    target.texture.colorSpace=SRGBColorSpace;
+    const old=renderer.getRenderTarget();
+    const read=()=>{
+      // The previous read binds the resolved framebuffer; select the MSAA
+      // draw target again so the next resolve cannot return stale pixels.
+      renderer.setRenderTarget(target);
+      renderer.render(scene,camera);
+      const bytes=new Uint8Array(target.width*target.height*4);
+      renderer.readRenderTargetPixels(target,0,0,target.width,target.height,bytes);
+      return bytes;
+    };
+    const counts=(on,off)=>{
+      let peak=0, changed=0,strong=0, silhouette=0;
+      for(let i=0;i<on.length;i+=4){
+        const n=Math.max(Math.abs(on[i]-off[i]),Math.abs(on[i+1]-off[i+1]),Math.abs(on[i+2]-off[i+2]));
+        peak=Math.max(peak,n);
+        if(n>=3)changed++;
+        if(n>=10)strong++;
+        if(on[i+3]!==off[i+3])silhouette++;
+      }
+      return {peak,changed,strong,silhouette};
+    };
+    let changedVertices=0,maxDepthDelta=0;
+    try {
+      renderer.setRenderTarget(target);
+      const on=read();
+      let opaque=0;
+      for(let i=3;i<on.length;i+=4)opaque+=on[i]>0;
+      if(opaque<target.width*target.height*.005)throw Error('Readback has no rendered animals');
+      const floor=new Map(actor.floor.map((j,i)=>[j,actor.floorState?.[i]??0]));
+      // Preserve every non-palm contribution, such as a coat touching the floor.
+      const changedIds=forceControl
+        ? Array.from({length:state.count},(_,k)=>k).filter(k=>actor.data.bytes[k*6+3]>0)
+        : new Set([...actor.field.live,...substitute.live]);
+      for(const j of changedIds){
+        const v=j*4,d=substitute.depth(j),c=forceControl ? .85 : Math.max(substitute.compression[j],floor.get(j)??0);
+        const x=substitute.slope[j*2],y=substitute.slope[j*2+1];
+        if(Math.abs(original[v]-d)+Math.abs(original[v+1]-c)+Math.abs(original[v+2]-x)+Math.abs(original[v+3]-y)<.000002)continue;
+        maxDepthDelta=Math.max(maxDepthDelta,Math.abs(original[v]-d));changedVertices++;
+        state.setXYZW(j,d,c,x,y);
+      }
+      state.clearUpdateRanges();state.needsUpdate=true;actor.drawCards(budget);
+      const off=read();
+      // Restore before the next capture; prove our instrumentation cannot
+      // influence subsequent ordinary frames or report nondeterministic noise.
+      state.array.set(original);state.needsUpdate=true;actor.drawCards(budget);
+      const restored=read(), control=counts(on,restored);
+      const intact=actor.cardP.array.every((v,i)=>v===cards[i])&&actor.cardN.array.every((v,i)=>v===normals[i]);
+      if(!intact||control.peak!==0||control.silhouette!==0)throw Error('Pressure-only diagnostic did not restore exact render');
+      return {changedVertices,maxDepthDelta,viewport:[target.width,target.height],...counts(on,off),control};
+    }finally{
+      state.array.set(original);state.clearUpdateRanges();state.needsUpdate=true;
+      actor.cardP.array.set(cards);actor.cardN.array.set(normals);actor.cardP.needsUpdate=true;actor.cardN.needsUpdate=true;
+      renderer.setRenderTarget(old);target.dispose();
+    }
+  };
   window.captureGroundFinish=()=>{
     locked=true;
     const m=new Match();m.advanceTo(60000);
@@ -448,6 +533,7 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     });
   };
   let clip;
+  window.fixtureContactPressure=(k)=>contactPressure(clip,k>>1,k%2);
   window.captureDuel=(kind,t,swap,light,continuous=false,heldOverride=null)=>{
     locked=true;
     if(arena.coat){arena.coat.quality.sample=()=>{};arena.coat.quality.level=light?256:768;}
@@ -572,6 +658,105 @@ try{
       await page.close();
     }
     await writeFile(dest+'/combined.json',JSON.stringify({revision,rows},null,2));
+  }else if(mode==='trusted-touch'){
+    const rows=[];
+    for(const [width,height] of [[402,700],[700,402]]){
+      const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
+      const time=new Date('2026-12-04T14:00:00Z');
+      await page.clock.install({time});
+      await start(page,'framing-overtime',true);
+      await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now()+200)));
+      await page.locator('#start').tap({force:true});
+      await page.getByRole('button',{name:'導入を飛ばす'}).tap({force:true});
+      await page.clock.runFor(48);
+      await page.waitForSelector('#game[data-mode=battle]');
+      const cdp=await page.context().newCDPSession(page);
+      await page.evaluate(()=>{
+        window.touchAudit=[];
+        for(const type of ['pointerdown','pointerup','pointercancel'])
+          window.addEventListener(type,e=>touchAudit.push({type:e.type,id:e.pointerId,pointerType:e.pointerType,
+            trusted:e.isTrusted,button:e.target.dataset.side??null}),true);
+      });
+      const state=()=>page.locator('.paw').evaluateAll(xs=>xs.map(x=>x.dataset.state));
+      const mode=()=>page.locator('#game').getAttribute('data-mode');
+      const clock=()=>page.locator('#time').innerText();
+      const points=async(start)=>await page.locator('#pads [data-action=guard]').evaluateAll((xs,id)=>
+        xs.map((x,i)=>{const r=x.getBoundingClientRect();return {id:id+i,x:r.x+r.width/2,y:r.y+r.height/2,radiusX:2,radiusY:2};}),start);
+      const send=(type,touchPoints)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints});
+      await send('touchStart',await points(11));
+      await page.clock.runFor(48);
+      assert.deepEqual(await state(),['guard','guard']);
+      await send('touchCancel',[]);
+      await page.clock.runFor(32);
+      assert.equal(await mode(),'paused');
+      const firstClock=await clock();
+      await page.clock.fastForward(1250);
+      assert.equal(await clock(),firstClock);
+      const first=await points(21);
+      await send('touchStart',[first[0]]);
+      assert.equal(await mode(),'paused');
+      await send('touchStart',first);
+      await page.clock.runFor(32);
+      assert.equal(await mode(),'battle');
+      assert.deepEqual(await state(),['guard','guard']);
+      // Change aspect ratio while both pointers are still physically down; late
+      // releases belong to the cancelled input, not to the resumed match.
+      await page.setViewportSize({width:height,height:width});
+      await page.clock.runFor(40);
+      assert.equal(await mode(),'paused');
+      const rotatedClock=await clock();
+      await send('touchEnd',[]);
+      await page.clock.runFor(40);
+      assert.equal(await mode(),'paused');
+      assert.equal(await clock(),rotatedClock);
+      await send('touchStart',await points(31));
+      await page.clock.runFor(32);
+      assert.equal(await mode(),'battle');
+      await send('touchEnd',[]);
+      await page.clock.runFor(48);
+      assert.deepEqual(await state(),['recover','recover']);
+      const events=await page.evaluate(()=>touchAudit);
+      assert.equal(events.filter(e=>e.type==='pointerdown').length,6);
+      assert.ok(events.some(e=>e.type==='pointercancel'));
+      assert.ok(events.every(e=>e.trusted&&e.pointerType==='touch'));
+      rows.push({initialViewport:[width,height],rotatedViewport:[height,width],firstClock,rotatedClock,events,terminal:await state()});
+      await page.close();
+    }
+    await writeFile(dest+'/trusted-touch.json',JSON.stringify({revision,scope:'local Chromium touch input; not physical iPhone evidence',rows},null,2));
+  }else if(mode==='contact-attribution'){
+    const rows=[],controls=[];
+    for(const [width,height] of [[402,700],[700,402]]){
+      const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
+      await start(page,'full');await freezeBattle(page);await page.evaluate(()=>enableCoatAttribution());
+      for(const light of [false,true]){
+        const response=await page.evaluate(light=>{
+          captureDuel('grip',0,false,light,true,0);
+          return measureActualCoat(0,true);
+        },light);
+        assert.ok(response.strong>0&&response.control.peak===0,'Readback positive control not detected');
+        controls.push({width,height,light,synthetic:true,...response});
+      }
+      for(const kind of ['grip','dual'])for(const key of (kind==='grip'?[0,1,2,3]:[0]))for(const light of [false,true]){
+        for(let t=0;t<=1000;t+=50){
+          const data=await page.evaluate(([key,t,kind,light])=>{
+            const pose=captureDuel(kind,t,key>=2,light,true,key%2);
+            if(![0,450,650].includes(t))return null;
+            const samples=(kind==='dual'?[0,1,2,3]:(t===450?[key,key^1]:[key])).map(k=>
+              ({key:k,pressure:fixtureContactPressure(k),actual:measureActualCoat(k)}));
+            return {pose,samples};
+          },[key,t,kind,light]);
+          if(data)rows.push({width,height,kind,key,t,light,...data});
+        }
+      }
+      await page.close();
+    }
+    await writeFile(dest+'/contact-attribution.json',JSON.stringify({revision,diagnosticOnly:true,controls,rows},null,2));
+    assert.equal(rows.length,60);
+    for(const width of [402,700])for(const light of [false,true]){
+      const checks=rows.filter(r=>r.width===width&&r.light===light);
+      assert.ok(checks.some(r=>r.samples.some(s=>s.actual.changedVertices>0)), 'No measured changes to receiving-coat vertices');
+      assert.ok(checks.some(r=>r.samples.some(s=>s.actual.changedVertices===0&&s.actual.changed===0&&s.actual.silhouette===0)),'No zero-pressure control');
+    }
   }else if(mode==='contact-depth'){
     const rows=[];
     for(const [width,height] of [[402,700],[700,402]]){
