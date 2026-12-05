@@ -10,7 +10,7 @@ import {DuelPose} from '../src/view/duel-pose.js';
 import {DuelCoat,validCoat,CoatQuality} from '../src/view/coat.js';
 import {LENGTH,MAX_DEPTH} from '../src/view/coat-field.js';
 import {Match} from '../src/battle/match.js';
-import {padWorld} from '../src/view/pose.js';
+import {padWorld,patchWorld} from '../src/view/pose.js';
 
 const base='public/assets/marmot/';
 const [source,manifest,layout,bytes]=await Promise.all(['marmot-lite.glb','rig.json','coat-layout.json','coat-fields.bin'].map(f=>readFile(base+f))).then(([s,m,l,b])=>[s,JSON.parse(m),JSON.parse(l),b]);
@@ -1028,4 +1028,34 @@ test('both actual skinned contact corridors obey the travel limit in mirrored an
   assert.equal(checks,1344);
   assert.ok(clamped>=24,'animated fixture did not exercise reach clipping');
   console.log('Reach limit controls',JSON.stringify({checks,clamped}));
+});
+
+test('receiver response follows only the loaded paw and stops on pause or rematch',()=>{
+  for(const role of [0,1])for(const side of [0,1]){
+    const pose=new DuelPose({template,manifest,clips}), control=new DuelPose({template,manifest,clips});
+    control.showReceivedLoad=()=>{};
+    const group=new Scene();group.add(pose.group,control.group);
+    const match=new Match();
+    const inputs=[{actor:role,side,action:'push',t:0},{actor:role,side:1-side,action:'regrip',t:0}];
+    for(let t=0;t<=450;t+=25){
+      match.advanceTo(t,t===0?inputs:[]);
+      pose.apply('battle',t,match,0);control.apply('battle',t,match,0);
+    }
+    const load=Array.from(pose.loadByPaw);
+    for(let i=0;i<4;i++)assert.ok(i===role*2+side?load[i]>.3:load[i]===0,JSON.stringify({role,side,load}));
+    const rotation=(r)=>r.byName.head.quaternion;
+    assert.ok(rotation(pose.rigs[1-role]).angleTo(rotation(control.rigs[1-role]))>.035);
+    assert.deepEqual(rotation(pose.rigs[role]).toArray(),rotation(control.rigs[role]).toArray());
+    pose.apply('paused',5450,match,0);
+    assert.deepEqual(Array.from(pose.loadByPaw),load);
+    const receiver=pose.rigs[1-role];
+    const heldHead=receiver.byName.head.position.clone();
+    for(const limb of ['FL','FR'])
+      assert.ok(patchWorld(receiver,limb).distanceTo(patchWorld(control.rigs[1-role],limb))<1e-6);
+    pose.apply('finish',0,match,0);
+    assert.ok(receiver.byName.head.position.distanceTo(heldHead)<1e-6);
+    pose.apply('finish',250,match,0);
+    assert.ok(receiver.byName.head.position.distanceTo(pose.headRest[1-role])<1e-6);
+    pose.reset();assert.ok(pose.loadByPaw.every(v=>v===0));
+  }
 });

@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {contactPressure} from './coat.js';
 import {
   makeActor,
   sample,
@@ -16,6 +17,7 @@ const ease = (n) => {
 };
 const names = ['FL', 'FR', 'HL', 'HR'];
 const muzzle = new T.Vector3();
+const foreNames = ['FL', 'FR'];
 const REJOIN_MS = 1250;
 const REJOIN_IN_MS = 360;
 const REJOIN_OUT_MS = 290;
@@ -55,9 +57,22 @@ export class DuelPose {
     this.rigs = [0, 1].map(() => makeActor(assets.template, assets.manifest));
     this.group.add(...this.rigs.map((r) => r.actor));
     this.targets = this.rigs.map(() => Object.fromEntries(names.map((n) => [n, new T.Vector3()])));
+    this.loadByPaw = new Float64Array(4);
+    this.loadPoint = new T.Vector3();
+    this.headBefore = new T.Vector3();
+    this.responseAxis = new T.Vector3();
+    this.responseBasis = new T.Quaternion();
+    this.responseRotation = new T.Quaternion();
+    this.headAfter = new T.Vector3();
+    this.headRest = this.rigs.map(rig=>rig.byName.head.position.clone());
+    const index=this.rigs[0].bones.indexOf(this.rigs[0].byName.head);
+    const weights=this.rigs[0].patches.FR.filter(([bone])=>bone===index);
+    this.headAnchor=weights.length===1?new T.Vector3(...weights[0].slice(1,4)):null;
     this.reset();
   }
   reset() {
+    this.loadByPaw.fill(0);
+    this.loadAt = null;
     this.from = this.to = 0;
     this.stepStart = -1000;
     this.firstFoot = 0;
@@ -76,6 +91,7 @@ export class DuelPose {
         position: rig.actor.position.clone(),
         rotation: rig.actor.quaternion.clone(),
         pelvis: rig.bones[0].position.clone(),
+        headPosition: rig.byName.head.position.clone(),
         joints: rig.bones.map(bone => bone.quaternion.clone()),
       })),
     };
@@ -86,6 +102,7 @@ export class DuelPose {
       rig.actor.position.lerp(from.position, amount);
       rig.actor.quaternion.slerp(from.rotation, amount);
       rig.bones[0].position.lerp(from.pelvis, amount);
+      rig.byName.head.position.lerp(from.headPosition, amount);
       rig.bones.forEach((bone, i) => bone.quaternion.slerp(from.joints[i], amount));
     });
   }
@@ -100,7 +117,46 @@ export class DuelPose {
         pin(rig.limbs[name], goal);
       }
   }
+  // The ordinary pin reveals which tactics really meet the other body.
+  // Receive a press only on those lanes, without moving the held target.
+  // This is a pose overlay: it does not feed the model of the match or the
+  // contact tracker, and a released paw continues its own wrist arc.
+  showReceivedLoad(match,paused) {
+    const dt=paused||this.loadAt===null?0:Math.min(100,Math.max(0,match.now-this.loadAt));
+    this.loadAt=match.now;
+    const load=this.loadByPaw;
+    for(const [role,rig] of this.rigs.entries())for(const [side,name] of foreNames.entries()){
+      const index=role*2+side;
+      const close=match.paws[role][side].mode==='push'&&
+        padWorld(rig.limbs[name],this.loadPoint).distanceToSquared(this.targets[role][name])<4;
+      const target=close?clamp((contactPressure(match,role,side)-.15)/.7):0;
+      const previous=load[index];
+      const weight=target+(previous-target)*2**(-dt/(target>previous?36:86));
+      load[index]=weight<.0001?0:weight;
+    }
+    if(!load.some(Boolean)) return;
+    for(const [role,rig] of this.rigs.entries()){
+      const left=load[(1-role)*2], right=load[(1-role)*2+1];
+      const strongest=Math.max(left,right);
+      if(!strongest)continue;
+      // The FR target contains a landmark weighted to the head. Rotate
+      // around that landmark, not around the origin of the head bone;
+      // otherwise the receiver moves the contact under a held paw.
+      if(!this.headAnchor)continue;
+      const head=rig.byName.head;
+      this.headBefore.copy(this.headAnchor).applyQuaternion(head.quaternion);
+      const away=this.responseAxis.copy(rig.actor.position).sub(this.rigs[1-role].actor.position);
+      away.set(-away.y,away.x,0).normalize();
+      head.parent.getWorldQuaternion(this.responseBasis).invert();
+      away.applyQuaternion(this.responseBasis);
+      head.quaternion.premultiply(this.responseRotation.setFromAxisAngle(away,.2*strongest));
+      head.rotateX(.06*(left-right)*(role===0?1:-1));
+      this.headAfter.copy(this.headAnchor).applyQuaternion(head.quaternion);
+      head.position.add(this.headBefore).sub(this.headAfter);
+    }
+  }
   neutralPose(clip, frame) {
+    this.rigs.forEach((rig,role)=>rig.byName.head.position.copy(this.headRest[role]));
     this.group.position.x = 0;
     this.group.updateMatrixWorld();
     this.rigs.forEach((rig, role) => sample(rig, clip, role, frame));
@@ -193,6 +249,7 @@ export class DuelPose {
       shift = this.to * (1 - ease(elapsed / 950));
       if (finishMix) shift += (this.finishFrom.shift - shift) * finishMix;
     }
+    this.rigs.forEach((rig,role)=>rig.byName.head.position.copy(this.headRest[role]));
     this.group.position.x = shift;
     this.group.updateMatrixWorld();
     for (const [role, rig] of this.rigs.entries()) {
@@ -332,6 +389,7 @@ export class DuelPose {
     if (fighting) {
       this.beforeCoatPin?.();
       this.pinPalms(match);
+      this.showReceivedLoad(match,mode==='paused');
     } else if (mode === 'regroup') {
       if (this.rejoinFrom && elapsed < REJOIN_IN_MS) this.blendTo(this.rejoinFrom, 1 - ease(elapsed / REJOIN_IN_MS));
       if (this.rejoinTo && elapsed > REJOIN_MS - REJOIN_OUT_MS)
