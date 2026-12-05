@@ -21,8 +21,11 @@ function metricsFit(m){
     nonnegative(m.tailEndDeltaPercentL)&&m.tailEndDeltaPercentL<=.2;
 }
 
-function deviceBlockers(d,head){
+function deviceBlockers(d,head,baseSha){
   const fail=[];
+  if(!/^[a-f0-9]{40}$/.test(baseSha??'')||baseSha===head||d?.referenceSha!==baseSha){
+    fail.push('G6 current main reference does not match the live PR base');
+  }
   if(d?.model!=='iPhone 17 Pro'||d?.browser!=='Safari'||!text(d?.iosVersion)||!text(d?.browserVersion))
     fail.push('G6 missing physical Safari device identity');
   if(!Array.isArray(d?.samples)||d.samples.length!==18)
@@ -36,7 +39,9 @@ function deviceBlockers(d,head){
     }
     seen.add(key);
     const v=s.viewport;
-    if(!record(s,head)||!positive(s.validSeconds)||s.validSeconds<30||!positive(s.p95Ms)||
+    if(!record(s,head)||s.sourceSha!==(s.variant==='base'?baseSha:head)||
+       s.observedCardBudget!==(s.variant==='base'?0:768)||s.secureContext!==true||
+       s.activeCoat!==(s.variant!=='base')||!positive(s.validSeconds)||s.validSeconds<30||!positive(s.p95Ms)||
        !text(s.inputs)||!text(s.camera)||s.cardBudget!==768||s.interrupted!==false||
        s.recording!==false||!text(s.intervalId)||sources.has(s.intervalId)||
        !positive(v?.width)||!positive(v?.height)||!positive(v?.dpr)||
@@ -59,6 +64,7 @@ function deviceBlockers(d,head){
     }
     const shoulder=d?.shoulder?.[orientation];
     if(!record(shoulder,head)||shoulder?.method!=='physical-display'||
+      shoulder.baseSourceSha!==baseSha||shoulder.fullSourceSha!==head||
       !Number.isInteger(shoulder.baseFrames)||shoulder.baseFrames<0||
       !Number.isInteger(shoulder.fullFrames)||shoulder.fullFrames<0||
       shoulder.fullFrames>shoulder.baseFrames+1)
@@ -73,7 +79,7 @@ export function blockers(pr, receipt, verification) {
   const reasons=[];
   if(pr.state!=='open'||pr.merged!==false||pr.draft!==true||pr.number!==4||
      pr.url!=='https://github.com/'+repo+'/pull/4')reasons.push('not the intended open Draft PR #4');
-  if(receipt?.version!==2||receipt.sha!==head)reasons.push('v2 acceptance receipt does not match PR head');
+  if(receipt?.version!==3||receipt.sha!==head)reasons.push('v3 acceptance receipt does not match PR head');
   if(verification?.sha!==head||verification.check!=='verify-coat'||verification.conclusion!=='success'||
      !/^https:\/\/github\.com\/chameleonjp-lab\/marmot_battle\/actions\/runs\/\d+(?:\/job\/\d+)?$/.test(verification.url??''))
     reasons.push('no successful verify-coat check for PR head');
@@ -85,7 +91,7 @@ export function blockers(pr, receipt, verification) {
       reasons.push(gate+' missing same-head passing visual observation');
     if(gate==='G5'&&(!record(row?.metrics,head)||!metricsFit(row.metrics)))
       reasons.push('G5 measured same-head values missing or outside thresholds');
-    if(gate==='G6')reasons.push(...deviceBlockers(row?.device,head));
+    if(gate==='G6')reasons.push(...deviceBlockers(row?.device,head,pr.base_sha));
   }
   return reasons;
 }

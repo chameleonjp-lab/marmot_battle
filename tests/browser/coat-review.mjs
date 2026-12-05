@@ -46,7 +46,7 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     if(mode!==trace.at(-1)?.mode)trace.push({mode,now,position:match?.position,result:match?.result});
   };
   window.coatStats=()=>({active:!!arena?.coat, intervals,delay,trace,level:arena?.coat?.quality.level});
-  window.coatDrawnCards=()=>arena.coat.actors.map(a=>a.card.visible?a.card.geometry.drawRange.count/6:0);
+  window.coatDrawnCards=()=>arena.coat?.actors.map(a=>a.card.visible?a.card.geometry.drawRange.count/6:0)??[0,0];
   window.coatQualityProbe=()=>{
     const q=arena.coat.quality;
     q.reset();
@@ -58,6 +58,9 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     // nine-second active excerpt repeatedly, resetting only between excerpts.
     if(!Number.isFinite(ms)||ms<=0)throw Error('Invalid benchmark duration');
     if(![768,256,0].includes(budget))throw Error('Unsupported fixed coat budget');
+    const activeCoat=!!arena?.coat;
+    if(!globalThis.isSecureContext)throw Error('Trusted HTTPS or loopback required');
+    if(activeCoat!==(phase!=='base'))throw Error('Expected coat was not loaded or base includes coat');
     locked=true;
     furBudget=budget;
     if(arena.coat){arena.coat.quality.sample=()=>{};arena.coat.quality.level=budget;}
@@ -65,6 +68,7 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     const intervals=[],latencies=[];
     const excerptMs=9000;
     let start,measureStart,prior,round=-1,m,prevElapsed,trigger,shoulder,frames,warmupMs;
+    let observedCards;
     let rejectTrial,frameRequest;
     const abort=reason=>rejectTrial?.(Error(reason));
     const invalidate=()=>abort('visibility changed');
@@ -105,7 +109,11 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
             }
           }
           // Warm up one entire sequence including both contact patterns.
+          const cards=window.coatDrawnCards(), expected=activeCoat?budget:0;
+          if(cards.length!==2||cards.some(n=>n!==expected))
+            return reject(Error('Actual rendered coat budget differs from the requested trial'));
           if(cycle>0){
+            observedCards=cards;
             if(measureStart===undefined){measureStart=stamp;warmupMs=age;}
             else intervals.push(stamp-prior);
           }
@@ -118,7 +126,7 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
       const sorted=intervals.slice().sort((a,b)=>a-b);
       return {sampleMs:intervals.reduce((sum,ms)=>sum+ms,0),p95:sorted[Math.ceil(sorted.length*.95)-1],
         frames:intervals.length,latencies,quality:arena.coat?.quality.level??0,
-        budget,warmupMs,activeExcerpts:round,width:innerWidth,height:innerHeight,dpr:devicePixelRatio,phase,ua:navigator.userAgent};
+        budget,observedCards,activeCoat,secureContext:globalThis.isSecureContext,warmupMs,activeExcerpts:round,width:innerWidth,height:innerHeight,dpr:devicePixelRatio,phase,ua:navigator.userAgent};
     }finally{
       cancelAnimationFrame(frameRequest);
       document.removeEventListener('visibilitychange',invalidate);
@@ -400,12 +408,12 @@ const serve=createServer(async(req,res)=>{
 await new Promise(r=>serve.listen(0,'127.0.0.1',r));
 const b=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
 const errors=[];
-const start=async(page,variant)=>{
+const start=async(page,variant,expected=variant!=='base')=>{
   page.on('pageerror',e=>errors.push(e.message));
   page.on('console',m=>{if(m.type()==='error'&&/Shader Error|THREE.WebGLProgram/.test(m.text()))errors.push(m.text());});
   await page.goto('http://127.0.0.1:'+serve.address().port+'/'+variant+'/');
   await page.waitForFunction(()=>window.coatStats&&window.coatStats().trace.length>0);
-  assert.equal((await page.evaluate(()=>coatStats())).active,variant!=='base');
+  assert.equal((await page.evaluate(()=>coatStats())).active,expected);
 };
 const freezeBattle=async(page)=>{
   await page.locator('#start').click();
@@ -868,8 +876,31 @@ try{
       return errors;
     });
     assert.deepEqual(outcome,['viewport changed','visibility changed','page suspended','WebGL context lost']);
-    await writeFile(dest+'/perf-interrupt.json',JSON.stringify({revision,outcome}));
+    const wrongBudget=await page.evaluate(async()=>{
+      const original=window.coatDrawnCards;window.coatDrawnCards=()=>[768,256];
+      try{return await runCoatBenchmark(30000,768).then(()=>null,e=>e.message);}
+      finally{window.coatDrawnCards=original;}
+    });
+    assert.equal(wrongBudget,'Actual rendered coat budget differs from the requested trial');
     await page.close();
+    const failedPreflight=[];
+    for(const kind of ['no-secure-context','invalid-coat-digest']){
+      const broken=await b.newPage({viewport:{width:402,height:700},locale:'ja-JP'});
+      if(kind==='no-secure-context')await broken.addInitScript(()=>{
+        Object.defineProperty(globalThis,'isSecureContext',{value:false});
+        Object.defineProperty(globalThis.crypto,'subtle',{value:undefined});
+      });
+      else await broken.route('**/coat-layout.json',async route=>{
+        const response=await route.fetch(), layout=await response.json();
+        layout.sha='0'.repeat(64);
+        await route.fulfill({response,json:layout});
+      });
+      await start(broken,'full',false);
+      failedPreflight.push(await broken.evaluate(()=>runCoatBenchmark(30000,768).then(()=>null,e=>e.message)));
+      await broken.close();
+    }
+    assert.deepEqual(failedPreflight,['Trusted HTTPS or loopback required','Expected coat was not loaded or base includes coat']);
+    await writeFile(dest+'/perf-interrupt.json',JSON.stringify({revision,outcome,wrongBudget,failedPreflight}));
   }else if(mode==='perf'){
     const rows=[];
     for(const [width,height] of [[402,700],[700,402]])for(let trial=1;trial<=Number(process.env.COAT_TRIALS??3);trial++)for(let slot=0;slot<3;slot++){

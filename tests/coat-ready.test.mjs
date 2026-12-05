@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {blockers} from '../tools/coat-ready.mjs';
 
-const sha='c'.repeat(40),
+const sha='c'.repeat(40), baseSha='a'.repeat(40),
   repo='https://github.com/chameleonjp-lab/marmot_battle',
-  pr={number:4,url:repo+'/pull/4',head_sha:sha,state:'open',merged:false,draft:true},
+  pr={number:4,url:repo+'/pull/4',head_sha:sha,base_sha:baseSha,state:'open',merged:false,draft:true},
   run={sha,check:'verify-coat',conclusion:'success',url:repo+'/actions/runs/123'};
 function fixture(){
   const evidence={sha,url:'https://fixture.invalid/record'};
@@ -13,15 +13,15 @@ function fixture(){
   }]));
   gates.G5.metrics={...evidence,heldGapPercentL:.8,plantedSlipPercentL:.5,indentationPercentL:.35,
     offTargetPressure:0,releasePressurePercent:.99,releaseTiltPercent:.99,tailEndDeltaPercentL:.2};
-  gates.G6.device={model:'iPhone 17 Pro',browser:'Safari',iosVersion:'fixture',browserVersion:'fixture',
+  gates.G6.device={referenceSha:baseSha,model:'iPhone 17 Pro',browser:'Safari',iosVersion:'fixture',browserVersion:'fixture',
     samples:['portrait','landscape'].flatMap(orientation=>['base','fur','full'].flatMap(variant=>[1,2,3].map(trial=>({
-      ...evidence,orientation,variant,trial,validSeconds:30,p95Ms:variant==='base'?20:22,
+      ...evidence,sourceSha:variant==='base'?baseSha:sha,observedCardBudget:variant==='base'?0:768,activeCoat:variant!=='base',secureContext:true,orientation,variant,trial,validSeconds:30,p95Ms:variant==='base'?20:22,
       viewport:{width:orientation==='portrait'?402:700,height:orientation==='portrait'?700:402,dpr:3},
       inputs:'fixture-input',camera:'fixture-camera',cardBudget:768,interrupted:false,recording:false,
       intervalId:[orientation,variant,trial].join('-'),
     })))),
-    shoulder:Object.fromEntries(['portrait','landscape'].map(o=>[o,{...evidence,method:'physical-display',baseFrames:2,fullFrames:3}]))};
-  return {version:2,sha,gates};
+    shoulder:Object.fromEntries(['portrait','landscape'].map(o=>[o,{...evidence,method:'physical-display',baseSourceSha:baseSha,fullSourceSha:sha,baseFrames:2,fullFrames:3}]))};
+  return {version:3,sha,gates};
 }
 const rejected=(mutate,pattern)=>{
   const x=fixture();mutate(x);assert.match(blockers(pr,x,run).join('\n'),pattern);
@@ -63,4 +63,17 @@ test('G6 rejects simulated, duplicate, short, interrupted, recorded, changed, sl
   fail(d=>d.samples.find(x=>x.variant==='full').p95Ms=22.01,/p95 above/);
   fail(d=>d.shoulder.landscape.method='request-animation-frame',/physical shoulder/);
   fail(d=>d.shoulder.portrait.fullFrames=4,/physical shoulder/);
+});
+
+test('G6 rejects baseline substitutions and distinguishes requested from measured strand count',()=>{
+  rejected(x=>x.version=2,/v3 acceptance/);
+  rejected(x=>x.gates.G6.device.samples[0].secureContext=false,/invalid measurement/);
+  rejected(x=>x.gates.G6.device.samples.find(s=>s.variant==='full').activeCoat=false,/invalid measurement/);
+  rejected(x=>x.gates.G6.device.referenceSha=sha,/main reference/);
+  rejected(x=>x.gates.G6.device.samples.find(s=>s.variant==='base').sourceSha=sha,/invalid measurement/);
+  rejected(x=>x.gates.G6.device.samples.find(s=>s.variant==='base').observedCardBudget=768,/invalid measurement/);
+  rejected(x=>x.gates.G6.device.samples.find(s=>s.variant==='fur').observedCardBudget=256,/invalid measurement/);
+  rejected(x=>x.gates.G6.device.samples.find(s=>s.variant==='full').sourceSha=baseSha,/invalid measurement/);
+  rejected(x=>x.gates.G6.device.shoulder.portrait.baseSourceSha=sha,/physical shoulder/);
+  assert.match(blockers({...pr,base_sha:'f'.repeat(40)},fixture(),run).join(' '),/main reference/);
 });
