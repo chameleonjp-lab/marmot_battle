@@ -3,12 +3,38 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DuelPose } from './duel-pose.js';
 import { meadow } from './meadow.js';
 import { DuelCoat, validCoat } from './coat.js';
+import { applyEarLayer, decodeEarLayer } from './coat-ear.js';
 
 const base = './assets/marmot/';
-async function get(file) {
-  const r = await fetch(base + file);
+async function get(file, options) {
+  const r = await fetch(base + file, options);
   if (!r.ok) throw Error('Could not load ' + file);
   return r;
+}
+const optionalEarGraceMs = 1200;
+function startOptionalEar() {
+  const controller = new AbortController();
+  const result = get('coat-ear-v1.bin', { signal: controller.signal })
+    .then(r => r.arrayBuffer()).catch(() => null);
+  return {
+    // Download during core loading, but do not keep the original game
+    // waiting indefinitely once all required assets have finished.
+    async finish() {
+      let timer;
+      try {
+        return await Promise.race([
+          result,
+          new Promise(resolve => { timer = setTimeout(() => {
+            controller.abort();
+            resolve(null);
+          }, optionalEarGraceMs); }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    cancel() { controller.abort(); },
+  };
 }
 let pending;
 export function loadAssets() {
@@ -21,28 +47,37 @@ export function loadAssets() {
       const loader = new GLTFLoader();
       const coatTask = Promise.all([get('coat-layout.json').then(r=>r.json()),get('coat-fields.bin').then(r=>r.arrayBuffer()),globalThis.crypto?.subtle?.digest('SHA-256',model)]).then(([layout,data,hash])=>{
         const bytes=new Uint8Array(data), sha=hash && Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
-        return validCoat(layout,bytes,sha)?{layout,bytes}:null;
+        return validCoat(layout,bytes,sha)?{layout,bytes,sha}:null;
       }).catch(()=>null);
-      const [gltf,coat] = await Promise.all([loader.parseAsync(model,base),coatTask]);
-      const clips = {};
-      await Promise.all(
-        Object.entries({ ...manifest.clips, ...manifest.ground }).map(async ([id, clip]) => {
-          const response = await get(id + '.bin.gz');
-          const bytes = await response.arrayBuffer();
-          // Servers may transparently decode .gz files before fetch delivers the body.
-          const packed = new Uint8Array(bytes);
-          const raw =
-            packed[0] === 31 && packed[1] === 139
-              ? await new Response(
-                  new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')),
-                ).arrayBuffer()
-              : bytes;
-          if (raw.byteLength !== clip.frames * (clip.actors ?? 2) * 1000)
-            throw Error('Invalid motion: ' + id);
-          clips[id] = new Float32Array(raw);
-        }),
-      );
-      return { template: gltf.scene, manifest, clips, coat };
+      const earTask = startOptionalEar();
+      try {
+        const [gltf,coat] = await Promise.all([loader.parseAsync(model,base),coatTask]);
+        const clips = {};
+        await Promise.all(
+          Object.entries({ ...manifest.clips, ...manifest.ground }).map(async ([id, clip]) => {
+            const response = await get(id + '.bin.gz');
+            const bytes = await response.arrayBuffer();
+            // Servers may transparently decode .gz files before fetch delivers the body.
+            const packed = new Uint8Array(bytes);
+            const raw =
+              packed[0] === 31 && packed[1] === 139
+                ? await new Response(
+                    new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')),
+                  ).arrayBuffer()
+                : bytes;
+            if (raw.byteLength !== clip.frames * (clip.actors ?? 2) * 1000)
+              throw Error('Invalid motion: ' + id);
+            clips[id] = new Float32Array(raw);
+          }),
+        );
+        const ear = await earTask.finish();
+        const coatAssets = coat ? {
+          layout: coat.layout, bytes: coat.bytes, ear: decodeEarLayer(ear, coat.sha),
+        } : null;
+        return { template: gltf.scene, manifest, clips, coat: coatAssets };
+      } finally {
+        earTask.cancel();
+      }
     })().catch((e) => {
       pending = null;
       throw e;
@@ -73,7 +108,10 @@ export class Arena {
     this.rigs = this.pose.rigs;
     this.shadows = meadow(this.scene);
     this.coat = assets.coat ? new DuelCoat(this.rigs,assets.coat,this.scene) : null;
-    if(this.coat)this.pose.beforeCoatPin=()=>this.coat.beforePin();
+    if(this.coat){
+      this.pose.beforeCoatPin=()=>this.coat.beforePin();
+      for(const rig of this.rigs)applyEarLayer(rig,assets.coat.ear);
+    }
   }
   invalidateFrozenView(){
     this.frozenView=null;
