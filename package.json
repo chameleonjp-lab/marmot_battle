@@ -5,8 +5,15 @@
   "scripts": {
     "build": "node tools/build.mjs",
     "test": "node --test tests/*.test.mjs",
-    "test:browser": "node --test tests/browser/match.spec.js"
+    "test:browser": "node --test tests/browser/match.spec.js tests/browser/coat-ear-fallback.spec.mjs",
+    "verify:coat": "node tools/verify-coat.mjs",
+    "pretest": "node tools/verify-ear-asset.mjs"
   },
-  "dependencies": {"three": "0.180.0"},
-  "devDependencies": {"esbuild": "0.25.12", "playwright": "1.62.1"}
+  "dependencies": {
+    "three": "0.180.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "playwright": "1.62.1"
+  }
 }

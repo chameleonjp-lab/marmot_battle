@@ -97,7 +97,7 @@ import { DuelPose } from '../src/view/duel-pose.js';
 import { Match } from '../src/battle/match.js';
 test('gameplay contact patches and planted feet remain aligned for mixed and simultaneous actions', () => {
   let largestGap = 0,
-    largestSlip = 0;
+    largestSlip = 0, releasedSamples = 0;
   for (const role of [0, 1])
     for (const side of [0, 1])
       for (const kind of ['mixed', 'double', 'clash', 'singleClash']) {
@@ -126,7 +126,16 @@ test('gameplay contact patches and planted feet remain aligned for mixed and sim
           duel.apply('battle', t, m, role);
           const step = (t - duel.stepStart) / 400;
           for (const [actor, rig] of duel.rigs.entries()) {
-            for (const leg of ['FL', 'FR']) {
+            for (const [pawIndex,leg] of ['FL', 'FR'].entries()) {
+              const lane = actor === 0 ? pawIndex : 1-pawIndex;
+              const paw = m.paws[actor][pawIndex];
+              const counter = m.events.find(e=>e.type==='counter'&&e.actor===actor&&e.contact===lane&&e.t===paw.since);
+              // The role that actually released in this fixture can withdraw
+              // only after the impact. All other old contact checks remain.
+              if (kind==='mixed'&&actor===role&&pawIndex===side&&counter&&
+                paw.mode==='recover'&&t-counter.t>90&&t-counter.t<400){
+                releasedSamples++;continue;
+              }
               const gap =
                 padWorld(rig.limbs[leg]).distanceTo(patchWorld(duel.rigs[1 - actor], leg)) / length;
               largestGap = Math.max(largestGap, gap);
@@ -150,6 +159,7 @@ test('gameplay contact patches and planted feet remain aligned for mixed and sim
         }
       }
   console.log('Mixed gameplay max gap / planted slip (% L):', largestGap * 100, largestSlip * 100);
+  assert.equal(releasedSamples,4*30);
 });
 
 test('a second scored push during a step leaves the supporting hind foot on its mark', () => {
@@ -175,4 +185,56 @@ test('a second scored push during a step leaves the supporting hind foot on its 
       );
     }
   }
+});
+
+test('a regrip adds a continuous lift and roll, then returns to the original endpoint',async()=>{
+  const {regripGesture}=await import('../src/view/duel-pose.js');
+  const duration=850;
+  for(const t of [-40,0,850,900]){
+    const {height,roll,withdraw}=regripGesture(t,duration);
+    assert.ok(Math.abs(height)<1e-9&&Math.abs(roll)<1e-9&&Math.abs(withdraw)<1e-9);
+  }
+  assert.deepEqual(regripGesture(duration/2,duration),{height:43,roll:-.24,withdraw:8});
+  for(const t of [1,2,5,17,75,180,400]){
+    const a=regripGesture(t,duration),b=regripGesture(duration-t,duration);
+    assert.ok(Math.abs(a.height-b.height)<1e-10&&Math.abs(a.roll-b.roll)<1e-10&&Math.abs(a.withdraw-b.withdraw)<1e-10);
+    assert.ok(a.height>0&&a.height<=43&&a.roll>=-.24&&a.roll<=0&&a.withdraw>0&&a.withdraw<=8);
+  }
+  const extra=(t)=>regripGesture(t,duration).height-19*Math.sin(Math.PI*t/duration);
+  assert.ok(extra(1)<.001&&extra(849)<.001);
+});
+test('timed footsteps agree after delayed frames and after two move events between renders',()=>{
+  const common=[821,905,951,1013,1125,1260],digest=[];
+  for(const actor of [0,1])for(const reverse of [false,true]){
+    const results=[];
+    for(const period of [1000/30,1000/60,1000/120,1000]){
+      const m=new Match(), duel=new DuelPose({...assets,template});
+      const input=[{t:7,actor,side:0,action:'push'},{t:174,actor:reverse?1-actor:actor,side:reverse?0:1,action:'push'}];
+      const steps=new Set(common);
+      for(let t=0;t<=1260;t+=period){if(period>=1000)break;steps.add(Math.round(t));}
+      steps.add(0);
+      let from=-1;
+      const trace=[];
+      for(const t of [...steps].sort((a,b)=>a-b)){
+        m.advanceTo(t,input.filter(e=>e.t>from&&e.t<=t));from=t;
+        duel.apply('battle',t,m,0);
+        if(common.includes(t))trace.push([
+          duel.group.position.x,...['HL','HR'].flatMap((leg,i)=>[
+            duel.footstep(i,t).x,duel.footstep(i,t).z,
+            ...duel.rigs.flatMap(r=>padWorld(r.limbs[leg]).toArray()),
+          ]),
+        ]);
+      }
+      assert.deepEqual(m.events.filter(e=>e.type==='move').map(e=>e.t),[627,794]);
+      assert.equal(m.position,reverse?0:actor===0?2:-2);
+      results.push(trace);
+    }
+    let worst=0;
+    for(const sample of results.slice(1))
+      for(const [i,x] of sample.entries())for(const [j,v] of x.entries())
+        worst=Math.max(worst,Math.abs(v-results[0][i][j]));
+    digest.push({actor,reverse,maxComponentDifference:worst});
+  }
+  console.log('Intermittent footstep replay:',JSON.stringify(digest));
+  for(const row of digest)assert.ok(row.maxComponentDifference<1e-8,JSON.stringify(row));
 });

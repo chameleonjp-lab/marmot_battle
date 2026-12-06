@@ -35,14 +35,26 @@ let origin = performance.now(),
   seen = 0,
   needs = [],
   held = new Map(),
-  hiddenSince = null;
+  renderBlockedSince = null;
 let suspendedScene = null;
 let sceneFailure = false,
-  contextLost = false;
+  contextLost = false,
+  pageSuspended = false;
+const prepareWakeups=new Set();
+function wakePrepare(){
+  for(const wake of prepareWakeups)wake();
+  prepareWakeups.clear();
+}
+function nextPreparation(){
+  generation++;
+  wakePrepare(); // Abandon old waits when Home, Retry, or a new Start wins.
+  return generation;
+}
 function change(modeName) {
   lastDraw = -Infinity;
   mode = modeName;
   entered = performance.now();
+  if (renderBlockedSince !== null) renderBlockedSince = entered;
   $('game').dataset.mode = modeName;
   present();
 }
@@ -76,6 +88,8 @@ function present() {
     home = mode === 'home',
     fighting = mode === 'battle',
     paused = mode === 'paused';
+  if (paused) $('game').dataset.pauseScene = suspendedScene?.scene ?? 'battle';
+  else delete $('game').dataset.pauseScene;
   document.documentElement.lang = lang;
   document.title = s.title;
   $('language').value = lang;
@@ -170,7 +184,7 @@ function present() {
 function homeScreen() {
   suspendedScene = null;
   bound.clear();
-  generation++;
+  nextPreparation();
   raw = [];
   ids.clear();
   held.clear();
@@ -183,7 +197,12 @@ function homeScreen() {
 async function prepare(ticket) {
   const assets = await loadAssets();
   if (ticket !== generation) return false;
-  if (contextLost) throw Error('Context unavailable');
+  // A context lost during loading is recoverable; don't convert a valid
+  // asset load into an error or start a stale match after the owner leaves.
+  while(contextLost || pageSuspended){
+    await new Promise(wake=>prepareWakeups.add(wake));
+    if(ticket!==generation)return false;
+  }
   arena ??= new Arena($('animals'), assets);
   sceneFailure = false;
   return true;
@@ -199,7 +218,7 @@ function preloadHome() {
   });
 }
 async function start() {
-  const ticket = ++generation;
+  const ticket = nextPreparation();
   change('loading');
   audio.unlock();
   audio.stop();
@@ -213,7 +232,7 @@ async function start() {
     ids.clear();
     held.clear();
     needs = [];
-    arena.reset();
+    arena.reset({freshMatch:true});
     change('intro');
   } catch (e) {
     if (ticket === generation) {
@@ -271,8 +290,11 @@ function pause() {
   audio.stop();
   change('paused');
 }
+function inputSuspended() {
+  return document.hidden || contextLost || pageSuspended;
+}
 function resume() {
-  if (mode !== 'paused' || document.hidden || contextLost) return;
+  if (mode !== 'paused' || inputSuspended()) return;
   if (suspendedScene) {
     const { scene, elapsed } = suspendedScene;
     suspendedScene = null;
@@ -329,7 +351,7 @@ function up(id, time) {
 }
 $('pads').addEventListener('pointerdown', (e) => {
   const b = e.target.closest('button');
-  if (!b || b.disabled || e.button !== 0) return;
+  if (!b || b.disabled || e.button !== 0 || inputSuspended()) return;
   e.preventDefault();
   try {
     b.setPointerCapture(e.pointerId);
@@ -357,6 +379,7 @@ window.addEventListener('keydown', (e) => {
   const mapping = keys[e.code];
   if (!mapping) return;
   e.preventDefault();
+  if (inputSuspended()) return;
   down(boxes[mapping[0]].querySelector('[data-action=' + mapping[1] + ']'), e.code, e.timeStamp);
 });
 window.addEventListener('keyup', (e) => {
@@ -365,22 +388,47 @@ window.addEventListener('keyup', (e) => {
 window.addEventListener('blur', interrupted);
 window.addEventListener('orientationchange', interrupted);
 matchMedia('(orientation: portrait)').addEventListener('change', interrupted);
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    hiddenSince = performance.now();
-    interrupted();
-  } else if (hiddenSince !== null) {
-    entered += performance.now() - hiddenSince;
-    hiddenSince = null;
+// A non-renderable interval counts once, even if the screen is also hidden
+// while WebGL recovers. In particular it cannot spend the finish animation.
+function syncRenderClock() {
+  const now = performance.now();
+  if (inputSuspended()) renderBlockedSince ??= now;
+  else if (renderBlockedSince !== null) {
+    entered += Math.max(0, now - renderBlockedSince);
+    renderBlockedSince = null;
   }
+}
+// Safari/Chromium can freeze a history entry independently of the tab's
+// visibility. Keep one interruption interval even if both signals arrive.
+window.addEventListener('pagehide', () => {
+  if (pageSuspended) return;
+  pageSuspended = true;
+  syncRenderClock();
+  interrupted();
+});
+window.addEventListener('pageshow', () => {
+  if (!pageSuspended) return;
+  pageSuspended = false;
+  syncRenderClock();
+  arena?.invalidateFrozenView();
+  wakePrepare();
+});
+document.addEventListener('visibilitychange', () => {
+  syncRenderClock();
+  if (document.hidden) interrupted();
+  else arena?.invalidateFrozenView();
 });
 $('animals').addEventListener('webglcontextlost', (e) => {
   e.preventDefault();
   contextLost = true;
+  syncRenderClock();
   interrupted();
 });
 $('animals').addEventListener('webglcontextrestored', () => {
   contextLost = false;
+  arena?.invalidateFrozenView();
+  syncRenderClock();
+  wakePrepare();
 });
 $('start').onclick = start;
 $('help').onclick = () => change('help');
@@ -448,7 +496,7 @@ function position(el, xy, dx = 0, dy = 0) {
 let lastDraw = 0;
 function frame(now) {
   requestAnimationFrame(frame);
-  if (document.hidden || contextLost) return;
+  if (inputSuspended()) return;
   let elapsed = now - entered;
   if (mode === 'intro' && elapsed >= 3000) {
     begin(false);
@@ -479,6 +527,7 @@ function frame(now) {
     suspendedScene?.elapsed ?? (mode === 'result' ? 2150 + elapsed : elapsed),
     match,
     Math.max(0, round),
+    mode === 'paused',
   );
   if (!$('player').hidden) position($('player'), arena.project(0, 'thighL'), 0, 16);
   for (const [i, letter] of ['L', 'R'].entries()) {
