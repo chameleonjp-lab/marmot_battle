@@ -549,7 +549,7 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
       [0,1].flatMap(actor=>[0,1].map(side=>({actor,side,action:'push',t:0})));
     if(continuous){m.advanceTo(t,t?[]:commands);draw.call(arena,'battle',t,m,0);}
     else for(let until=0;until<=t;until+=20){m.advanceTo(until,until?[]:commands);draw.call(arena,'battle',until,m,0);}
-    return {position:m.position,counters:m.counters,events:m.events,contacts:arena.coat?[...arena.coat.contacting]:[],faces:arena.coat?[...arena.coat.active].map(([key,c])=>[key,c.face]):[],pressure:arena.coat?arena.coat.actors.map(a=>Math.max(...a.field.pressure)):[]};
+    return {position:m.position,counters:m.counters,events:m.events,pawModes:m.paws.flatMap(pair=>pair.map(paw=>paw.mode)),contacts:arena.coat?[...arena.coat.contacting]:[],faces:arena.coat?[...arena.coat.active].map(([key,c])=>[key,c.face]):[],pressure:arena.coat?arena.coat.actors.map(a=>Math.max(...a.field.pressure)):[]};
   };
 `},bundle:true,format:'esm',write:false})).outputFiles[0].text;
 const serve=createServer(async(req,res)=>{
@@ -663,6 +663,38 @@ try{
       await page.close();
     }
     await writeFile(dest+'/combined.json',JSON.stringify({revision,rows},null,2));
+  }else if(mode==='g2-proof-preflight'){
+    const rows=[];
+    for(const [width,height] of [[402,700],[700,402]]){
+      const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
+      await start(page,'full');await freezeBattle(page);
+      for(const [name,kind,swap] of [['A-right-holds','grip',false],['B-right-holds','grip',true],['mutual-press','clash',false]]){
+        const samples=await page.evaluate(([kind,swap])=>{
+          const samples=[];
+          for(let ms=0;ms<=1800;ms+=40){
+            const {events,contacts,pawModes}=captureDuel(kind,ms,swap,false,true,1);
+            const palms=['A-left','A-right','B-left','B-right'].map((palm,i)=>
+              ({palm,mode:pawModes[i],tracked:contacts.includes(i),load:fixtureContactPressure(i)}));
+            samples.push({ms,events:events.map(e=>({...e})),palms});
+          }
+          return samples;
+        },[kind,swap]);
+        if(kind==='grip'){
+          const key=swap?2:0;
+          assert.ok(samples.some(s=>s.palms[key].mode==='regrip'&&!s.palms[key].tracked&&
+            s.palms[key+1].tracked&&s.palms[key+1].load>0),
+          'right must hold pressure while the same animal regrips left: '+name);
+        }else{
+          assert.ok(samples.some(s=>s.palms.slice(0,2).some(p=>p.load>0)&&s.palms.slice(2).some(p=>p.load>0)),
+            'both animals must press in at least one shared sample');
+          assert.ok(samples.some(s=>s.events.filter(e=>e.type==='clash').length===2),
+            'mutual push fixture does not reach both lanes');
+        }
+        rows.push({width,height,name,normalSpeed:false,visualConfirmed:false,samples});
+      }
+      await page.close();
+    }
+    await writeFile(dest+'/g2-proof-preflight.json',JSON.stringify({revision,scope:'sampled input/contacts only; not readiness footage',rows},null,2));
   }else if(mode==='trusted-touch'){
     const rows=[];
     for(const [width,height] of [[402,700],[700,402]]){

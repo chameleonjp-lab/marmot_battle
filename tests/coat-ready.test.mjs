@@ -21,7 +21,11 @@ function fixture(){
     'dual-press-single-release':[['hold-first','B-left',100],['hold-second','B-right',100],['detach','B-left',260],['keep-holding','B-right',420]],
     'swap-attacker':[['first-press','A-right',120],['second-press','B-left',520]],
     'continuous-slide':[['slide-start','A-left',140],['slide-end','A-left',740]],
-    'recoil-recontact':[['press','B-right',190],['detach','B-right',280],['recontact','B-right',700]],
+    'recoil-recontact':[
+      ['press-first','B-right',190],['press-second','A-left',190],
+      ['recoil','A-left',260],['detach','B-right',280],['detach','A-left',280],
+      ['recoil','B-right',350],['recontact','B-right',700],['recontact','A-left',720],
+    ],
   }).map(([c,phases])=>({...evidence,case:c,normalView:true,normalSpeed:true,contactVisible:true,
     pressingSideVisible:true,releaseVisible:true,directionVisible:true,recontactVisible:true,clipDurationMs:1000,
     palms:[...new Set(phases.map(r=>r[1]))],
@@ -40,7 +44,7 @@ function fixture(){
       intervalId:[orientation,variant,trial].join('-'),
     })))),
     shoulder:Object.fromEntries(['portrait','landscape'].map(o=>[o,{...evidence,method:'physical-display',baseSourceSha:baseSha,fullSourceSha:sha,baseFrames:2,fullFrames:3}]))};
-  return {version:5,sha,gates};
+  return {version:6,sha,gates};
 }
 const rejected=(mutate,pattern)=>{
   const x=fixture();mutate(x);assert.match(blockers(pr,x,run).join('\n'),pattern);
@@ -85,7 +89,7 @@ test('G6 rejects simulated, duplicate, short, interrupted, recorded, changed, sl
 });
 
 test('G6 rejects baseline substitutions and distinguishes requested from measured strand count',()=>{
-  rejected(x=>x.version=2,/v5 acceptance/);
+  rejected(x=>x.version=2,/v6 acceptance/);
   rejected(x=>x.gates.G6.device.samples[0].secureContext=false,/invalid measurement/);
   rejected(x=>x.gates.G6.device.samples.find(s=>s.variant==='full').activeCoat=false,/invalid measurement/);
   rejected(x=>x.gates.G6.device.referenceSha=sha,/main reference/);
@@ -98,7 +102,7 @@ test('G6 rejects baseline substitutions and distinguishes requested from measure
 });
 
 test('coverage cannot substitute duplicate angles, motion tags or crops for acceptance',()=>{
-  rejected(x=>x.version=3,/v5 acceptance/);
+  rejected(x=>x.version=3,/v6 acceptance/);
   rejected(x=>x.gates.G1.coverage.angles.pop(),/G1 requires 18 whole/);
   rejected(x=>x.gates.G1.coverage.angles[28].case=x.gates.G1.coverage.angles[0].case,/G1 requires 18 whole/);
   rejected(x=>x.gates.G1.coverage.angles[0].referenceIncluded=false,/G1 requires 18 whole/);
@@ -139,4 +143,36 @@ test('G2 refuses declarations that omit visible direction, two independent paws,
   check(4,c=>c.recontactVisible=false);
   check(4,c=>c.observations.pop());
   check(4,c=>c.observations[2].sha='9'.repeat(40));
+});
+
+const replaceG2Palm=(i,from,to)=>x=>{
+  const item=x.gates.G2.coverage.cases[i];
+  item.observations=item.observations.map(o=>o.palm===from?{...o,palm:to}:o);
+  item.palms=[...new Set(item.observations.map(o=>o.palm))];
+};
+test('G2 rejects using the opponent’s paw as the regrip or bilateral partner',()=>{
+  rejected(replaceG2Palm(0,'A-left','B-left'),/G2 requires all five/);
+  rejected(replaceG2Palm(1,'B-right','A-right'),/G2 requires all five/);
+  rejected(x=>{
+    const r=x.gates.G2.coverage.cases[0];
+    r.observations=r.observations.map(o=>({...o,palm:o.palm==='A-left'?'A-right':'A-left'}));
+  },/G2 requires all five/);
+});
+test('G2 requires a timed simultaneous press witness from both animals',()=>{
+  rejected(x=>{
+    const item=x.gates.G2.coverage.cases[4],template=item.observations[0];
+    item.palms=['B-right'];
+    item.observations=[['press','B-right',190],['detach','B-right',280],['recontact','B-right',700]]
+      .map(([phase,palm,ms])=>({...template,phase,palm,ms}));
+  },/G2 requires all five/);
+});
+
+test('G2 mutual press rejects staggered pressing and incomplete or mismapped recoil',()=>{
+  const check=fn=>rejected(x=>fn(x.gates.G2.coverage.cases[4]),/G2 requires all five/);
+  check(r=>r.observations[1].ms++);
+  check(r=>r.observations[3].phase='recoil');
+  check(r=>r.observations[7].palm='B-right');
+  check(r=>r.observations[2].ms=r.observations[1].ms);
+  check(r=>r.observations[0].palm='A-right');
+  rejected(x=>x.version=5,/v6 acceptance/);
 });

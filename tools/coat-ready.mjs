@@ -28,28 +28,45 @@ const touchTimeline={
   'dual-press-single-release':['hold-first','hold-second','detach','keep-holding'],
   'swap-attacker':['first-press','second-press'],
   'continuous-slide':['slide-start','slide-end'],
-  'recoil-recontact':['press','detach','recontact'],
+  'recoil-recontact':['press-first','press-second'],
 };
 function touchWitnesses(row,head){
   const phases=touchTimeline[row.case], hits=row.observations;
+  const mutual=row.case==='recoil-recontact';
   if(row.directionVisible!==true||!positive(row.clipDurationMs)||!phases||
-    !Array.isArray(hits)||hits.length!==phases.length)return false;
+    !Array.isArray(hits)||hits.length!==(mutual?8:phases.length))return false;
   const union=new Set();
   for(const [i,h] of hits.entries()){
-    if(!record(h,head)||h.url!==row.url||h.phase!==phases[i]||
+    if(!record(h,head)||h.url!==row.url||
       !row.palms.includes(h.palm)||h.visible!==true||!nonnegative(h.ms)||h.ms>row.clipDurationMs)return false;
-    const simultaneous=row.case==='dual-press-single-release'&&i===1;
-    if(i>0&&(simultaneous?h.ms!==hits[i-1].ms:h.ms<=hits[i-1].ms))return false;
+    if(i<phases.length&&h.phase!==phases[i])return false;
+    if(mutual&&i>=2&&!['detach','recoil','recontact'].includes(h.phase))return false;
+    const simultaneous=(row.case==='dual-press-single-release'||mutual)&&i===1;
+    if(i>0){
+      const prior=hits[i-1].ms;
+      if(simultaneous?h.ms!==prior:mutual&&i>2?h.ms<prior:h.ms<=prior)return false;
+    }
     union.add(h.palm);
   }
   if(union.size!==row.palms.length)return false;
   const same=(a,b)=>hits[a].palm===hits[b].palm;
-  if(row.case==='regrip-while-held')return row.recontactVisible===true&&same(0,2)&&same(1,3)&&!same(0,1);
+  const sameActor=(a,b)=>hits[a].palm[0]===hits[b].palm[0];
+  if(row.case==='regrip-while-held')return row.recontactVisible===true&&same(0,2)&&same(1,3)&&
+    sameActor(0,1)&&hits[0].palm.endsWith('-right')&&hits[1].palm.endsWith('-left');
   if(row.case==='dual-press-single-release')
-    return !same(0,1)&&!same(2,3)&&union.size===2;
-  if(row.case==='swap-attacker')return hits[0].palm[0]!==hits[1].palm[0];
+    return !same(0,1)&&sameActor(0,1)&&!same(2,3)&&union.size===2;
+  if(row.case==='swap-attacker')return !sameActor(0,1);
   if(row.case==='continuous-slide')return same(0,1);
-  if(row.case==='recoil-recontact')return row.recontactVisible===true&&same(0,1)&&same(1,2);
+  if(mutual){
+    if(row.recontactVisible!==true||sameActor(0,1)||union.size!==2)return false;
+    return hits.slice(0,2).every(press=>{
+      const phases=hits.slice(2).filter(h=>h.palm===press.palm);
+      const byPhase=new Map(phases.map(h=>[h.phase,h.ms]));
+      return phases.length===3&&byPhase.size===3&&
+        byPhase.get('detach')>press.ms&&byPhase.get('recoil')>press.ms&&
+        byPhase.get('recontact')>Math.max(byPhase.get('detach'),byPhase.get('recoil'));
+    });
+  }
   return false;
 }
 
@@ -167,7 +184,7 @@ export function blockers(pr, receipt, verification) {
   const reasons=[];
   if(pr.state!=='open'||pr.merged!==false||pr.draft!==true||pr.number!==4||
      pr.url!=='https://github.com/'+repo+'/pull/4')reasons.push('not the intended open Draft PR #4');
-  if(receipt?.version!==5||receipt.sha!==head)reasons.push('v5 acceptance receipt does not match PR head');
+  if(receipt?.version!==6||receipt.sha!==head)reasons.push('v6 acceptance receipt does not match PR head');
   if(verification?.sha!==head||verification.check!=='verify-coat'||verification.conclusion!=='success'||
      !/^https:\/\/github\.com\/chameleonjp-lab\/marmot_battle\/actions\/runs\/\d+(?:\/job\/\d+)?$/.test(verification.url??''))
     reasons.push('no successful verify-coat check for PR head');
