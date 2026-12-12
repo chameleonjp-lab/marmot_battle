@@ -1,3 +1,5 @@
+import { dressFace } from './coat-face.js';
+import { addFringes } from './coat-fringe.js';
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DuelPose } from './duel-pose.js';
@@ -100,9 +102,9 @@ export class Arena {
     this.scene = new T.Scene();
     this.camera = new T.OrthographicCamera(-1, 1, 1, -1, 1, 4000);
     this.camera.up.set(0, 0, 1);
-    const sun = new T.DirectionalLight(0xffe9bc, 2.15);
+    const sun = new T.DirectionalLight(0xfff1d9, 2.28);
     sun.position.set(-360, -450, 700);
-    this.scene.add(sun, new T.HemisphereLight(0xfff2d7, 0xa09b74, 1.75));
+    this.scene.add(sun, new T.HemisphereLight(0xd9e9ff, 0xb5a292, 1.39));
     this.pose = new DuelPose(assets);
     this.scene.add(this.pose.group);
     this.rigs = this.pose.rigs;
@@ -110,7 +112,11 @@ export class Arena {
     this.coat = assets.coat ? new DuelCoat(this.rigs,assets.coat,this.scene) : null;
     if(this.coat){
       this.pose.beforeCoatPin=()=>this.coat.beforePin();
-      for(const rig of this.rigs)applyEarLayer(rig,assets.coat.ear);
+      for (const actor of this.coat.actors) {
+        dressFace(actor.rig);
+        applyEarLayer(actor.rig,assets.coat.ear);
+      }
+      addFringes(this.coat.actors);
     }
   }
   invalidateFrozenView(){
