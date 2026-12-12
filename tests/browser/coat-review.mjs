@@ -10,6 +10,7 @@ const dest=resolve(process.env.COAT_EVIDENCE??'test-results/coat');
 await mkdir(dest,{recursive:true});
 const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
   import {Vector3,Scene,BufferGeometry,Float32BufferAttribute,Mesh,ShaderMaterial,WebGLRenderTarget,LinearSRGBColorSpace,SRGBColorSpace,FrontSide,DoubleSide} from 'three';
+  import {contactSightline} from './tests/browser/contact-sightline.mjs';
   import {contactPatch} from './src/view/coat-surface.js';
   import {CoatField} from './src/view/coat-field.js';
   import {contactPressure} from './src/view/coat.js';
@@ -318,6 +319,10 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
       parts.push(buffers(a,o,i=>Math.max(0,(weights[i]-.35)/.65)));
     });
     const result={active:!!contact,palm:null,patch:null,pressure:contact?contactPressure(clip,role,k):0};
+    if(isolate&&contact){
+      // Orthographic camera rays are parallel, including at the image edges.
+      result.sightline=contactSightline(camera.getWorldDirection(new Vector3()).negate(),coat,key);
+    }
     const target=new WebGLRenderTarget(renderer.domElement.width,renderer.domElement.height,{depthBuffer:true});
     target.texture.colorSpace=LinearSRGBColorSpace;
     const original=renderer.getRenderTarget(), auto=renderer.autoClear;
@@ -599,6 +604,18 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     });
   };
   let clip;
+  window.checkSignalBoundary=()=>{
+    const m=new Match(), samples=[];
+    for(const extra of [false,true]){
+      if(extra){m.advanceTo(30000);m.overtime();}
+      for(const t of [0,419,420]){
+        m.advanceTo(t);showBattle(m);
+        const signal=document.getElementById('signal');
+        samples.push(signal.hidden?'':signal.textContent);
+      }
+    }
+    return samples;
+  };
   window.fixtureContactPressure=(k)=>contactPressure(clip,k>>1,k%2);
   window.captureDuel=(kind,t,swap,light,continuous=false,heldOverride=null)=>{
     locked=true;
@@ -615,7 +632,10 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
       placeBattleLabels();
     };
     if(continuous)present(t);
-    else for(let until=0;until<=t;until+=20)present(until);
+    else {
+      for(let until=0;until<t;until+=20)present(until);
+      present(t);
+    }
     return {position:m.position,counters:m.counters,events:m.events,pawModes:m.paws.flatMap(pair=>pair.map(paw=>paw.mode)),contacts:arena.coat?[...arena.coat.contacting]:[],faces:arena.coat?[...arena.coat.active].map(([key,c])=>[key,c.face]):[],pressure:arena.coat?arena.coat.actors.map(a=>Math.max(...a.field.pressure)):[]};
   };
 `},bundle:true,format:'esm',write:false})).outputFiles[0].text;
@@ -879,6 +899,8 @@ try{
     for(const [width,height] of [[402,700],[700,402]]){
       const page=await b.newPage({viewport:{width,height},hasTouch:true,locale:'ja-JP'});
       await start(page,'full');await freezeBattle(page);
+      assert.deepEqual(await page.evaluate(()=>checkSignalBoundary()),
+        ['開始！','開始！','','延長戦','延長戦','']);
       for(let key=0;key<4;key++){
         for(let t=0;t<=1150;t+=50){
           const data=await page.evaluate(([key,t])=>{
@@ -906,6 +928,13 @@ try{
         assert.deepEqual(ui.cues,expected);
         assert.deepEqual(ui.buttons,key===0?['push','regrip']:key===1?['regrip','push']:['free','free']);
         assert.ok(depth.active&&depth.pressure>.75);
+        assert.ok(depth.sightline.length>0);
+        for(const [i,hit] of depth.sightline.entries()){
+          assert.ok(hit.role===0||hit.role===1);
+          assert.ok(hit.weight>0&&hit.weight<=1.00001&&hit.bone.length>0);
+          assert.ok(Number.isFinite(hit.offset)&&hit.offset>=0);
+          if(i>0)assert.ok(hit.offset<=depth.sightline[i-1].offset);
+        }
       }
       if(t===1100)assert.deepEqual(ui.cues,['','']);
       for(const mask of [depth.palm,depth.patch,released?.palm].filter(Boolean)){
@@ -915,6 +944,12 @@ try{
           assert.equal(mask.hiddenBy.unexplained,0);
         }
       }
+    }
+    for(const key of [0,1,2,3]){
+      const pair=rows.filter(r=>r.t===450&&r.key===key);
+      // Camera scale changes, the underlying pose and line of sight don't.
+      assert.equal(pair.length,2);
+      assert.deepEqual(pair[0].depth.sightline,pair[1].depth.sightline);
     }
     const release=rows.filter(r=>r.t===450);
     assert.equal(release.length,8);

@@ -55,7 +55,7 @@ async function pointer(page, type, id, side, action = 'guard') {
   );
 }
 // Use a copy of the actual built header. Exercise all translations without
-// advancing a live game, changing saved language or loading 60 WebGL scenes.
+// advancing a live game, changing saved language or loading a separate 3D scene for every locale.
 async function signalLayouts(browser) {
   const page = await browser.newPage();
   const html = await readFile(resolve(root, 'index.html'), 'utf8');
@@ -70,7 +70,7 @@ async function signalLayouts(browser) {
       for (const id of ['pause', 'hud']) byId(id).hidden = false;
       for (const id of ['banner', 'sound', 'menu']) byId(id).hidden = true;
       const select = byId('language'), signal = byId('signal');
-      for (const [value, label] of Object.entries(languages)) select.add(new Option(label, value));
+      select.replaceChildren(...Object.entries(languages).map(([value, label]) => new Option(label, value)));
       select.disabled = true;
       const rows = [];
       for (const [locale, m] of Object.entries(messages)) {

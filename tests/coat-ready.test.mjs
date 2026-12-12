@@ -4,7 +4,7 @@ import {blockers} from '../tools/coat-ready.mjs';
 
 const sha='c'.repeat(40), baseSha='a'.repeat(40),
   repo='https://github.com/chameleonjp-lab/marmot_battle',
-  pr={number:4,url:repo+'/pull/4',head_sha:sha,base_sha:baseSha,state:'open',merged:false,draft:true},
+  pr={number:6,url:repo+'/pull/6',head_sha:sha,base_sha:baseSha,state:'open',merged:false,draft:true},
   run={sha,check:'verify-coat',conclusion:'success',url:repo+'/actions/runs/123'};
 function fixture(){
   const evidence={sha,url:'https://fixture.invalid/record'};
@@ -53,7 +53,11 @@ test('complete synthetic schema is structurally valid and never flips the PR',()
   const f=fixture();
   assert.deepEqual(blockers(pr,f,run),[]);
   assert.match(blockers({...pr,draft:false},f,run).join(' '),/Draft/);
-  assert.match(blockers({...pr,number:5},f,run).join(' '),/Draft/);
+  for(const n of [4,5,7]){
+    const url=repo+'/pull/'+n;
+    for(const other of [{number:n},{url},{number:n,url}])
+      assert.match(blockers({...pr,...other},f,run).join(' '),/Draft PR #6/);
+  }
   for(const patch of [{sha:'a'.repeat(40)},{conclusion:'skipped'},{url:'https://github.com/another/work/actions/runs/123'}])
     assert.match(blockers(pr,f,{...run,...patch}).join(' '),/no successful/);
 });
