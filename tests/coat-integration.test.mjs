@@ -1529,6 +1529,13 @@ test('rim hairs are skinned at both ends, respect the dry mask and share no live
   const [a,b]=actors, [layer,other]=actors.map(a=>a.mesh.getObjectByName('coat-fringe'));
   const rim=a.rig.actor.getObjectByName('coat-ear').getObjectByName('coat-fringe');
   assert.ok(rim.geometry.index.count>0);
+  // Do not let the pose that first populates the bounding sphere decide
+  // which transparent hairs are painted over others or the floor shadow.
+  assert.ok(0<layer.renderOrder && layer.renderOrder<rim.renderOrder);
+  assert.ok(rim.renderOrder<a.card.renderOrder && other.renderOrder<b.card.renderOrder);
+  for(const m of [layer,other,rim,a.card,b.card]) {
+    assert.ok(m.material.transparent && m.material.depthTest && !m.material.depthWrite);
+  }
   assert.equal(b.rig.actor.getObjectByName('coat-ear'),undefined);
   assert.equal(layer.skeleton,a.mesh.skeleton);
   assert.equal(other.skeleton,b.mesh.skeleton);

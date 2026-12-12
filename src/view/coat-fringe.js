@@ -110,6 +110,10 @@ function attachFringe(mesh, geometry, state) {
   geometry.setAttribute('coatState',buffer);
   const fringe = new T.SkinnedMesh(geometry,mat);
   fringe.name = 'coat-fringe';
+  // The first pose used to compute a skinned bound can be Home or Intro.
+  // Composite above the floor shadows and below individual contact hairs
+  // regardless of which pose initializes that bound. Keep depth testing on.
+  fringe.renderOrder = state ? 1 : 2;
   fringe.bind(mesh.skeleton,mesh.bindMatrix);
   fringe.bindMode = mesh.bindMode;
   fringe.frustumCulled = false;
@@ -172,6 +176,7 @@ export function addFringes(actors) {
     const geometry = new T.BufferGeometry();
     geometry.setIndex(shared.index);
     for (const [name,attr] of Object.entries(shared.attributes)) geometry.setAttribute(name,attr);
+    actor.card.renderOrder = 3;
     const body = attachFringe(actor.mesh,geometry,actor.state);
     const ear = actor.rig.actor.getObjectByName('coat-ear');
     if (!ear) {
