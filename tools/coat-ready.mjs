@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const repo='chameleonjp-lab/marmot_battle';
+const targetPR=6;
 const orientations=['portrait','landscape'];
 const variants=['base','fur','full'];
 const gateIds=['G1','G2','G3','G4','G5','G6'];
@@ -182,8 +183,8 @@ export function blockers(pr, receipt, verification) {
   const head=pr?.head_sha;
   if(typeof head!=='string'||!(/^[a-f0-9]{40}$/).test(head))return ['missing PR head'];
   const reasons=[];
-  if(pr.state!=='open'||pr.merged!==false||pr.draft!==true||pr.number!==4||
-     pr.url!=='https://github.com/'+repo+'/pull/4')reasons.push('not the intended open Draft PR #4');
+  if(pr.state!=='open'||pr.merged!==false||pr.draft!==true||pr.number!==targetPR||
+     pr.url!=='https://github.com/'+repo+'/pull/'+targetPR)reasons.push('not the intended open Draft PR #'+targetPR);
   if(receipt?.version!==6||receipt.sha!==head)reasons.push('v6 acceptance receipt does not match PR head');
   if(verification?.sha!==head||verification.check!=='verify-coat'||verification.conclusion!=='success'||
      !/^https:\/\/github\.com\/chameleonjp-lab\/marmot_battle\/actions\/runs\/\d+(?:\/job\/\d+)?$/.test(verification.url??''))

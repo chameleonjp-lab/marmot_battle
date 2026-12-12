@@ -250,7 +250,10 @@ footer {
   background: #33563c;
   border: 1px solid #fff6ce;
   border-radius: 50%;
-  padding: 1px 4px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
 }
 .contact[data-action='return'],
 .contact[data-action='threat'] {
@@ -375,19 +378,38 @@ footer {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-#signal {
-  position: absolute;
-  top: 8%;
-  left: 50%;
-  transform: translateX(-50%);
-  font-weight: 800;
+/* Keep both announcements outside the scene, including in short landscape. */
+#game[data-mode='battle'] header select {
+  margin-right: 0;
+  max-width: 30%;
+}
+#pause {
+  margin-left: auto;
   white-space: nowrap;
-  font-size: 1.15rem;
+}
+#signal {
+  margin-left: auto;
+  min-width: 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+  font-weight: 800;
+  font-size: clamp(0.85rem, 3.8vw, 1.15rem);
+  line-height: 1.2;
   border-radius: 24px;
-  padding: 5px 18px;
+  padding: 5px clamp(8px, 2vw, 18px);
   color: #fffbe8;
-  background: #304c3fe6;
+  background: #304c3f;
   pointer-events: none;
+}
+@media (max-width: 430px) {
+  #game[data-mode='battle'] header {
+    gap: 4px;
+    padding-inline: 8px;
+  }
+  #game[data-mode='battle'] header select,
+  #pause {
+    padding-inline: 7px;
+  }
 }
 #status {
   white-space: pre-line;
