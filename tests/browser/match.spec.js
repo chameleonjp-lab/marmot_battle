@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
+import { messages, go, languages } from '../../src/ui/messages.js';
 import { inspectMotion } from './review.mjs';
 import { webkit, chromium } from 'playwright';
 
@@ -53,6 +54,49 @@ async function pointer(page, type, id, side, action = 'guard') {
     { type, id, side, action },
   );
 }
+// Use a copy of the actual built header. Exercise all translations without
+// advancing a live game, changing saved language or loading 60 WebGL scenes.
+async function signalLayouts(browser) {
+  const page = await browser.newPage();
+  const html = await readFile(resolve(root, 'index.html'), 'utf8');
+  await page.setContent(html.replace(/<script[^>]*><\/script>|<link[^>]*>/g, ''));
+  await page.addStyleTag({ path: resolve(root, 'ui.css') });
+  for (const [width, height] of [[320, 568], [402, 700], [700, 402], [852, 393]]) {
+    await page.setViewportSize({ width, height });
+    const checks = await page.evaluate(({ messages, go, languages }) => {
+      const byId = id => document.getElementById(id);
+      const rect = id => byId(id).getBoundingClientRect();
+      byId('game').dataset.mode = 'battle';
+      for (const id of ['pause', 'hud']) byId(id).hidden = false;
+      for (const id of ['banner', 'sound', 'menu']) byId(id).hidden = true;
+      const select = byId('language'), signal = byId('signal');
+      for (const [value, label] of Object.entries(languages)) select.add(new Option(label, value));
+      select.disabled = true;
+      const rows = [];
+      for (const [locale, m] of Object.entries(messages)) {
+        document.documentElement.lang = locale;
+        select.value = locale;
+        byId('pause').textContent = 'Ⅱ ' + m.pause;
+        for (const label of [go[locale], m.overtime]) {
+          signal.textContent = label;
+          signal.hidden = true;
+          const top = rect('field').top;
+          signal.hidden = false;
+          const s = rect('signal'), p = rect('pause'), l = rect('language');
+          rows.push({ locale, label, ok: s.width > 0 && s.height > 0 &&
+            s.left > l.right && s.right < p.left && s.top >= 0 && s.bottom <= rect('hud').top &&
+            l.left >= 0 && p.right <= innerWidth && s.bottom <= top && top === rect('field').top &&
+            signal.scrollWidth <= signal.clientWidth && signal.scrollHeight <= signal.clientHeight });
+        }
+      }
+      return rows;
+    }, { messages, go, languages });
+    assert.equal(checks.length, 30);
+    assert.deepEqual(checks.filter(row => !row.ok), [], 'announcement overlap or layout shift at ' + width);
+  }
+  await page.close();
+}
+
 test('public entry, glTF, basic duel and pause work below the project path', async (t) => {
   await new Promise((r) => serve.listen(0, '127.0.0.1', r));
   t.after(() => serve.close());
@@ -63,6 +107,7 @@ test('public entry, glTF, basic duel and pause work below the project path', asy
       })
     : await webkit.launch();
   t.after(() => browser.close());
+  await signalLayouts(browser);
   await mkdir('test-results', { recursive: true });
   for (const [width, height] of [
     [402, 700],
@@ -85,6 +130,8 @@ test('public entry, glTF, basic duel and pause work below the project path', asy
     await page.getByRole('button', { name: '導入を飛ばす' }).tap({ force: true });
     await page.clock.runFor(32);
     await page.waitForSelector('#game[data-mode=battle]');
+    assert.equal(await page.locator('#signal').innerText(), '開始！');
+    assert.equal(await page.locator('#signal').isVisible(), true);
     const rects = await page
       .locator('#pads button')
       .evaluateAll((bs) => bs.map((b) => b.getBoundingClientRect().toJSON()));
@@ -107,7 +154,12 @@ test('public entry, glTF, basic duel and pause work below the project path', asy
       await pointer(page, 'pointerdown', 12, 1);
       await page.clock.runFor(32);
       await page.clock.fastForward(420);
+      assert.equal(await page.locator('#signal').isVisible(), false);
       assert.equal(await page.locator('.paw[data-side="0"]').getAttribute('data-state'), 'return');
+      const [left, right] = await page.locator('.contact').evaluateAll(els =>
+        els.map(el => ({ ...el.getBoundingClientRect().toJSON(), action: el.dataset.action })));
+      assert.ok(left.right < right.left && left.top > right.top);
+      assert.deepEqual([left.action,right.action], ['return','guard']);
       assert.equal(await page.locator('.paw[data-side="1"]').getAttribute('data-state'), 'guard');
       await page.setViewportSize({ width: 700, height: 402 });
       await page.clock.runFor(40);
@@ -189,6 +241,8 @@ test('public entry, glTF, basic duel and pause work below the project path', asy
   await tie.clock.fastForward(1350);
   await tie.waitForSelector('#game[data-mode=battle]');
   assert.match(await tie.locator('#time').innerText(), /0:08/);
+  assert.equal(await tie.locator('#signal').isVisible(), true);
+  assert.equal(await tie.locator('#signal').innerText(), '延長戦');
   await pointer(tie, 'pointerdown', 32, 1, 'push');
   await tie.clock.fastForward(700);
   await tie.clock.fastForward(2200);

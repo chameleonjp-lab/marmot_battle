@@ -4,6 +4,7 @@ import { Pointers } from './input/paws.js';
 import { landscape } from './view/meadow.js';
 import { Arena, loadAssets } from './view/marmots.js';
 import { messages, languages, initialLanguage, go } from './ui/messages.js';
+import { pawCueLayout } from './ui/paw-cues.js';
 import { Audio } from './ui/audio.js';
 
 const $ = (id) => document.getElementById(id);
@@ -448,24 +449,24 @@ $('language').onchange = (e) => {
   present();
 };
 
-function showBattle() {
+export function showBattle(duel = match) {
   const s = labels();
   const clock =
-    (match.phase === 'overtime' ? '+ ' : '') +
+    (duel.phase === 'overtime' ? '+ ' : '') +
     '0:' +
-    String(Math.ceil((match.limit - match.now) / 1000)).padStart(2, '0');
+    String(Math.ceil((duel.limit - duel.now) / 1000)).padStart(2, '0');
   if ($('time').textContent !== clock) $('time').textContent = clock;
-  const steps = (match.position > 0 ? '+' : '') + match.position / 2;
+  const steps = (duel.position > 0 ? '+' : '') + duel.position / 2;
   if ($('steps').textContent !== steps) $('steps').textContent = steps;
-  const signal = match.phase === 'overtime' ? s.overtime : go[lang];
+  const signal = duel.phase === 'overtime' ? s.overtime : go[lang];
   if ($('signal').textContent !== signal) $('signal').textContent = signal;
-  setVisible('signal', mode === 'battle' && match.now < 420);
+  setVisible('signal', mode === 'battle' && duel.now < 420);
   $('track').setAttribute('aria-label', s.you);
-  $('track').setAttribute('aria-valuenow', match.position / 2);
-  $('track').lastChild.style.left = 50 + match.position * 6.25 + '%';
+  $('track').setAttribute('aria-valuenow', duel.position / 2);
+  $('track').lastChild.style.left = 50 + duel.position * 6.25 + '%';
   for (const [i, box] of boxes.entries()) {
-    const p = match.paws[0][i],
-      other = match.paws[1][1 - i],
+    const p = duel.paws[0][i],
+      other = duel.paws[1][1 - i],
       threat = other.mode === 'push',
       ready = p.mode === 'return';
     box.dataset.state = p.mode;
@@ -529,10 +530,21 @@ function frame(now) {
     Math.max(0, round),
     mode === 'paused',
   );
+  placeBattleLabels();
+}
+export function placeBattleLabels() {
   if (!$('player').hidden) position($('player'), arena.project(0, 'thighL'), 0, 16);
-  for (const [i, letter] of ['L', 'R'].entries()) {
-    if (!$('cue' + i).hidden)
-      position($('cue' + i), arena.project(0, 'palm' + letter), i ? 12 : -12, -12);
+  if ($('cue0').hidden && $('cue1').hidden) return;
+  const wrists = [
+    arena.project(0, 'palmL'), arena.project(0, 'palmR'),
+    arena.project(1, 'palmL'), arena.project(1, 'palmR'),
+  ];
+  const { left, right, top, dip } = pawCueLayout(wrists, arena.w, arena.h);
+  for (const i of [0, 1]) {
+    const cue = $('cue' + i);
+    if (cue.hidden) continue;
+    cue.style.left = (i ? right : left) + 'px';
+    cue.style.top = (top + (cue.dataset.action === 'return' ? dip : 0)) + 'px';
   }
 }
 landscape($('land'));

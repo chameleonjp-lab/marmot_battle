@@ -16,7 +16,7 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
   import {Arena} from './src/view/marmots.js';
   import {Match} from './src/battle/match.js';
   import {Opponent} from './src/battle/opponent.js';
-  import './src/app.js';
+  import {showBattle,placeBattleLabels} from './src/app.js';
   // Only the framing fixture uses an opponent that takes no actions, so a
   // real 0–0 deadline necessarily enters overtime in this browser context.
   if(location.pathname.startsWith('/framing-overtime/'))Opponent.prototype.through=()=>[];
@@ -281,7 +281,7 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
   };
   // Test-only ID pass: direct view of a specific palm and its opposed
   // receiving patch, not the change in shoulder/forearm lighting.
-  window.measurePalmDepth=(key)=>{
+  window.measurePalmDepth=(key,isolate=false)=>{
     const {renderer,scene,camera,coat}=arena;
     const role=key>>1,k=key%2,a=coat.actors[role],other=coat.actors[1-role],contact=coat.active.get(key);
     const name=coat.contacts[k].name, letter=name[1];
@@ -333,6 +333,30 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
         (!before||before[j]!==255||before[j+1]!==0||before[j+2]!==255))count++;
       return count;
     };
+    // Keep the actual camera and ID geometry. Removing a rig for one depth
+    // pass also requires removing its independent scene-level coat cards.
+    const hiddenBy=(front,normal,attackerOnly,receiverOnly)=>{
+      const hit=(pixels,i)=>pixels[i]===255&&pixels[i+1]===0&&pixels[i+2]===255;
+      const counts={attacker:0,receiver:0,both:0,unexplained:0};
+      for(let i=0;i<front.length;i+=4){
+        if(!hit(front,i)||hit(normal,i))continue;
+        const self=!hit(attackerOnly,i),opponent=!hit(receiverOnly,i);
+        counts[self?(opponent?'both':'attacker'):(opponent?'receiver':'unexplained')]++;
+      }
+      return counts;
+    };
+    const canvas=renderer.domElement.getBoundingClientRect();
+    const cues=Array.from(document.querySelectorAll('.contact:not([hidden])'),el=>el.getBoundingClientRect());
+    const underCues=pixels=>{
+      let total=0;
+      for(let i=0;i<pixels.length;i+=4){
+        if(pixels[i]!==255||pixels[i+1]!==0||pixels[i+2]!==255)continue;
+        const x=canvas.left+((i/4)%target.width+.5)*canvas.width/target.width;
+        const y=canvas.bottom-(Math.floor(i/4/target.width)+.5)*canvas.height/target.height;
+        if(cues.some(r=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom))total++;
+      }
+      return total;
+    };
     const sample=parts=>{
       const idScene=new Scene(), geometry=new BufferGeometry();
       geometry.setAttribute('position',new Float32BufferAttribute(parts.flatMap(p=>p.positions),3));
@@ -342,16 +366,29 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
         renderer.autoClear=true;
         renderer.render(scene,camera);const before=read();
         renderer.autoClear=false;
-        shade.depthTest=true;shade.side=FrontSide;renderer.render(idScene,camera);const visible=count(before,read());
+        shade.depthTest=true;shade.side=FrontSide;renderer.render(idScene,camera);
+        const normal=read(), visible=count(before,normal);
+        const omit=actor=>{
+          const root=actor.rig.actor,card=actor.card;
+          const bodyVisible=root.visible,coatVisible=card.visible;
+          try{
+            root.visible=card.visible=false;
+            renderer.autoClear=true;renderer.render(scene,camera);
+            renderer.autoClear=false;renderer.render(idScene,camera);
+            return read();
+          }finally{root.visible=bodyVisible;card.visible=coatVisible;}
+        };
+        const attackerOnly=isolate&&omit(other), receiverOnly=isolate&&omit(a);
         // Vary one diagnostic setting at a time. A zero/positive ratio by
         // itself cannot tell an away-facing patch from an obstructed patch.
         renderer.autoClear=true;renderer.render(scene,camera);
         renderer.autoClear=false;shade.side=DoubleSide;renderer.render(idScene,camera);
         const eitherWithDepth=count(before,read());
         renderer.autoClear=true;
-        shade.depthTest=false;shade.side=FrontSide;renderer.render(idScene,camera);const frontPotential=count(null,read());
+        shade.depthTest=false;shade.side=FrontSide;renderer.render(idScene,camera);const front=read(),frontPotential=count(null,front);
         shade.side=DoubleSide;renderer.render(idScene,camera);const potential=count(null,read());
-        return {visible,potential,frontPotential,eitherWithDepth};
+        return {visible,potential,frontPotential,eitherWithDepth,underCues:underCues(normal),
+          hiddenBy:isolate?hiddenBy(front,normal,attackerOnly,receiverOnly):null};
       }finally{geometry.dispose();}
     };
     try{
@@ -571,8 +608,14 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     const held=heldOverride??(swap?0:1);
     const commands=kind==='grip'?[{actor:swap?1:0,side:1-held,action:'regrip',t:0},{actor:swap?1:0,side:held,action:'push',t:0}]:
       [0,1].flatMap(actor=>[0,1].map(side=>({actor,side,action:'push',t:0})));
-    if(continuous){m.advanceTo(t,t?[]:commands);draw.call(arena,'battle',t,m,0);}
-    else for(let until=0;until<=t;until+=20){m.advanceTo(until,until?[]:commands);draw.call(arena,'battle',until,m,0);}
+    const present=until=>{
+      m.advanceTo(until,until?[]:commands);
+      showBattle(m);
+      draw.call(arena,'battle',until,m,0);
+      placeBattleLabels();
+    };
+    if(continuous)present(t);
+    else for(let until=0;until<=t;until+=20)present(until);
     return {position:m.position,counters:m.counters,events:m.events,pawModes:m.paws.flatMap(pair=>pair.map(paw=>paw.mode)),contacts:arena.coat?[...arena.coat.contacting]:[],faces:arena.coat?[...arena.coat.active].map(([key,c])=>[key,c.face]):[],pressure:arena.coat?arena.coat.actors.map(a=>Math.max(...a.field.pressure)):[]};
   };
 `},bundle:true,format:'esm',write:false})).outputFiles[0].text;
@@ -841,7 +884,10 @@ try{
           const data=await page.evaluate(([key,t])=>{
             captureDuel('grip',t,key>=2,false,true,key%2);
             if(![400,450,500,950,1100].includes(t))return null;
-            return {effort:measureEffortCue(),depth:measurePalmDepth(key),released:t===450?measurePalmDepth(key^1):null};
+            const text=id=>document.getElementById(id).textContent;
+            const ui={signal:!document.getElementById('signal').hidden,time:text('time'),steps:text('steps'),
+              cues:[text('cue0'),text('cue1')],buttons:Array.from(document.querySelectorAll('.paw'),b=>b.dataset.state)};
+            return {ui,effort:measureEffortCue(),depth:measurePalmDepth(key,t===450),released:t===450?measurePalmDepth(key^1):null};
           },[key,t]);
           if(data)rows.push({width,height,key,t,...data});
           if(t===450||t===1100)await page.screenshot({path:dest+'/actual-'+width+'-paw'+key+'-'+t+'.png'});
@@ -850,6 +896,26 @@ try{
       await page.close();
     }
     await writeFile(dest+'/contact-depth.json',JSON.stringify({revision,rows},null,2));
+    assert.equal(rows.length,40);
+    for(const {key,t,ui,depth,released} of rows){
+      assert.equal(ui.signal,t<420);
+      assert.equal(ui.time,t>=1000?'0:29':'0:30');
+      assert.equal(ui.steps,t<620?'0':key<2?'+0.5':'-0.5');
+      if(t===450){
+        const expected=[['↑','↺'],['↺','↑'],['','!'],['!','']][key];
+        assert.deepEqual(ui.cues,expected);
+        assert.deepEqual(ui.buttons,key===0?['push','regrip']:key===1?['regrip','push']:['free','free']);
+        assert.ok(depth.active&&depth.pressure>.75);
+      }
+      if(t===1100)assert.deepEqual(ui.cues,['','']);
+      for(const mask of [depth.palm,depth.patch,released?.palm].filter(Boolean)){
+        assert.equal(mask.underCues,0,'cue covers visible geometry '+JSON.stringify({key,t,mask}));
+        if(t===450&&mask!==released.palm){
+          assert.equal(mask.visible+Object.values(mask.hiddenBy).reduce((a,b)=>a+b,0),mask.frontPotential);
+          assert.equal(mask.hiddenBy.unexplained,0);
+        }
+      }
+    }
     const release=rows.filter(r=>r.t===450);
     assert.equal(release.length,8);
     for(const {width,key,released} of release){
