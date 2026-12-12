@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright';
 
@@ -47,6 +47,10 @@ test('optional ear never blocks the match and invalid bytes keep the original re
       page.on('console',m=>{if(/WebGLProgram|Shader Error/.test(m.text()))errors.push(m.text());});
       await page.addInitScript(()=>{
         let now=0,id=0,queue=new Map();
+        // The fake game clock can submit 35 WebGL frames in a single task.
+        // Let the browser present the last frame without ticking the game.
+        const paint=window.requestAnimationFrame.bind(window);
+        window.afterEarPaint=()=>new Promise(done=>paint(()=>paint(()=>done())));
         Object.defineProperty(performance,'now',{value:()=>now,configurable:true});
         window.requestAnimationFrame=fn=>{queue.set(++id,fn);return id;};
         window.cancelAnimationFrame=n=>queue.delete(n);
@@ -75,7 +79,10 @@ test('optional ear never blocks the match and invalid bytes keep the original re
         await page.locator('#start').dispatchEvent('click');
         await page.waitForSelector('#game[data-mode=intro]');
         await step(28);
-        const read=()=>page.screenshot({animations:'disabled'});
+        const read=async()=>{
+          await page.evaluate(()=>window.afterEarPaint());
+          return page.screenshot({animations:'disabled'});
+        };
         const shots=[await read()];
         await page.getByRole('button',{name:'導入を飛ばす'}).dispatchEvent('click');
         await step(2);
@@ -96,8 +103,15 @@ test('optional ear never blocks the match and invalid bytes keep the original re
         assert.deepEqual(errors,[]);
         if(variant==='missing') original=shots;
         else if(variant==='normal') assert.ok(shots.some((shot,i)=>!shot.equals(original[i])), 'the valid layer must actually render');
-        else for(let i=0;i<shots.length;i++)
-          assert.ok(shots[i].equals(original[i]),width+' '+variant+' scene '+i+' differs from same-build fallback');
+        else for(let i=0;i<shots.length;i++) {
+          const identical=shots[i].equals(original[i]);
+          if(!identical && process.env.COAT_EVIDENCE) {
+            const base=resolve(process.env.COAT_EVIDENCE,'ear-'+width+'-scene-'+i);
+            await writeFile(base+'-missing.png',original[i]);
+            await writeFile(base+'-'+variant+'.png',shots[i]);
+          }
+          assert.ok(identical,width+' '+variant+' scene '+i+' differs from same-build fallback');
+        }
       } finally {
         clearTimeout(timeout);
         closed.delete(prefix+earFile);

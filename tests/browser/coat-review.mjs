@@ -574,12 +574,16 @@ const start=async(page,variant,expected=variant!=='base')=>{
   assert.equal((await page.evaluate(()=>coatStats())).active,expected);
 };
 const freezeBattle=async(page)=>{
+  // Freeze on Home. Installing the clock while a battle frame is rendering
+  // can use up the entire two-second window before pauseAt reaches the page.
+  // The spare minute only advances Home, never the match or its quality timer.
+  const time=new Date('2026-12-04T14:00:00Z');
+  await page.clock.install({time:new Date(time.getTime()-60000)});
+  await page.clock.pauseAt(time);
   await page.locator('#start').click();
   await page.getByRole('button',{name:'導入を飛ばす'}).click();
+  await page.clock.runFor(32);
   await page.waitForSelector('#game[data-mode=battle]');
-  const time=new Date('2026-12-04T14:00:00Z');
-  await page.clock.install({time});
-  await page.clock.pauseAt(new Date(time.valueOf()+2000));
 };
 try{
   const mode=process.argv[2]??'play';
