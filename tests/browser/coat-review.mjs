@@ -207,19 +207,21 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
   };
   window.captureAngle=(i,role=0)=>{
     if(!arena)return; locked=true;
-    const p=arena.pose; arena.reset();
+    arena.reset();
     for(const r of arena.rigs)r.actor.visible=true;
     draw.call(arena,'intro',450,new Match(),0);
     const r=arena.rigs[role], other=arena.rigs[1-role];
-    other.actor.visible=false;
-    if(arena.coat)arena.coat.actors[1-role].card.visible=false;
-    const cam=arena.camera;
+    const cam=arena.camera.clone();
     const details=['head','head','head','palmL','palmL','footL','footL','neck','scapulaL','tail1'];
     const target=r.byName[details[i-18]??'chest'].getWorldPosition(new Vector3());
     const f=new Vector3(-1,0,0).applyQuaternion(r.actor.quaternion);
     const right=new Vector3(0,1,0).applyQuaternion(r.actor.quaternion);
     const deg=Math.PI/180;
     const yaws=[0,45,90,135,180,225,270,315,0,0,45,135,225,315,45,135,225,315,0,270,315,270,270,270,270,290,250,225];
+    // At 450 ms the centre of the posed animal (including whiskers and
+    // tail) is 39 units behind and 41 below the chest. Keep identical
+    // framing across variants, independent of how long their hair is.
+    if(i<18){target.addScaledVector(f,-39);target.z-=41;}
     const pitch=i===8?90:i===9?-90:i>=10&&i<=13?35:i>=14&&i<=17?-35:i===21||i===23?45:i===22||i===24?-50:0;
     const yaw=yaws[i]*deg, elev=pitch*deg;
     const dir=f.clone().multiplyScalar(Math.cos(yaw)).addScaledVector(right,Math.sin(yaw));
@@ -227,9 +229,31 @@ const script=(await build({stdin:{resolveDir:resolve('.'),contents:`
     cam.up.set(0,0,1);
     if(Math.abs(pitch)===90)cam.up.copy(f).multiplyScalar(pitch>0?1:-1);
     cam.lookAt(target);
-    const h=i<18?460:[145,145,145,85,85,95,95,145,175,175][i-18];
+    const h=i<18?Math.max(470,470*arena.h/arena.w):[145,145,145,85,85,95,95,145,175,175][i-18];
     cam.left=-h*arena.w/arena.h/2;cam.right=-cam.left;cam.top=h/2;cam.bottom=-h/2;cam.updateProjectionMatrix();
-    arena.renderer.render(arena.scene,cam);
+    // Stones and the shadow planes can obscure the underside. Only
+    // isolate this shot. The next duel needs both animals and the meadow.
+    const card=arena.coat?.actors[role].card;
+    const hidden=[other.actor,...arena.scene.children.filter(o=>o.isMesh&&o!==card&&o.visible)];
+    let result;
+    try{
+      for(const o of hidden)o.visible=false;
+      arena.renderer.render(arena.scene,cam);
+      const gl=arena.renderer.getContext();
+      const width=gl.drawingBufferWidth,height=gl.drawingBufferHeight;
+      const rgba=new Uint8Array(width*height*4);
+      gl.readPixels(0,0,width,height,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+      let pixels=0,margin=Math.min(width,height);
+      for(let y=0;y<height;y++)for(let x=0;x<width;x++)if(rgba[(y*width+x)*4+3]){
+        pixels++;
+        margin=Math.min(margin,x,y,width-1-x,height-1-y);
+      }
+      result={role,angle:i+1,width,height,pixels,margin};
+    }finally{
+      for(const o of hidden)o.visible=true;
+    }
+    if(!arena.rigs.every(r=>r.actor.visible))throw Error('angle left a duel actor hidden');
+    return result;
   };
   window.measureEffortCue=()=>{
     const {renderer,scene,camera,coat}=arena;
@@ -574,12 +598,16 @@ const start=async(page,variant,expected=variant!=='base')=>{
   assert.equal((await page.evaluate(()=>coatStats())).active,expected);
 };
 const freezeBattle=async(page)=>{
+  // Freeze on Home. Installing the clock while a battle frame is rendering
+  // can use up the entire two-second window before pauseAt reaches the page.
+  // The spare minute only advances Home, never the match or its quality timer.
+  const time=new Date('2026-12-04T14:00:00Z');
+  await page.clock.install({time:new Date(time.getTime()-60000)});
+  await page.clock.pauseAt(time);
   await page.locator('#start').click();
   await page.getByRole('button',{name:'導入を飛ばす'}).click();
+  await page.clock.runFor(32);
   await page.waitForSelector('#game[data-mode=battle]');
-  const time=new Date('2026-12-04T14:00:00Z');
-  await page.clock.install({time});
-  await page.clock.pauseAt(new Date(time.valueOf()+2000));
 };
 try{
   const mode=process.argv[2]??'play';
@@ -602,14 +630,19 @@ try{
     const stats=await page.evaluate(()=>coatStats());
     await writeFile(dest+'/normal-timing.json',JSON.stringify({revision,...stats},null,2));
     await context.close();
-  }else if(mode==='frames'||mode==='angles'){
-    for(const variant of ['base','fur','full']){
+  }else if(mode==='frames'||mode==='angles'||mode==='angle-framing'){
+    const rows=[];
+    for(const variant of (mode==='angle-framing'?['full']:['base','fur','full'])){
       const page=await b.newPage({viewport:{width:700,height:402},locale:'ja-JP'});
       await start(page,variant);
       await freezeBattle(page);
       await page.addStyleTag({content:'#player,.contact,#signal,#status{visibility:hidden}'});
       for(const role of [0,1])for(let i=0;i<28;i++){
-        await page.evaluate(([i,r])=>captureAngle(i,r),[i,role]);
+        const bounds=await page.evaluate(([i,r])=>captureAngle(i,r),[i,role]);
+        assert.ok(bounds.pixels>bounds.width*bounds.height*.01,'empty angle '+JSON.stringify(bounds));
+        if(i<18)assert.ok(bounds.margin>=2,'cropped full body '+JSON.stringify(bounds));
+        rows.push({variant,...bounds});
+        if(mode==='angle-framing')continue;
         await page.locator('#field').screenshot({path:dest+'/'+variant+'-actor'+role+'-angle-'+String(i+1).padStart(2,'0')+'.png'});
       }
       if(mode==='frames')for(const kind of ['clash','grip'])for(const swap of [false,true])for(const light of [false,true]){
@@ -622,6 +655,7 @@ try{
       }
       await page.close();
     }
+    await writeFile(dest+'/angle-framing.json',JSON.stringify({revision,rows},null,2));
   }else if(mode==='clips'){
     const page=await b.newPage({viewport:{width:700,height:402},locale:'ja-JP'});
     await start(page,'full');

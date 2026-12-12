@@ -4,7 +4,7 @@ import {readFile,mkdir,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {gunzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
-import {Scene,Vector3} from 'three';
+import {Scene,Vector3,Texture} from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {DuelPose,unopposedGuardRelease,releaseRetreat,doubleClashPresentation} from '../src/view/duel-pose.js';
 import {DuelCoat,validCoat,CoatQuality,layFloorTip} from '../src/view/coat.js';
@@ -1506,4 +1506,81 @@ test('the direct sampler exactly matches two separately sampled authored poses',
     }
   }
   assert.equal(values,96000);
+});
+
+test('rim hairs are skinned at both ends, respect the dry mask and share no live pressure', async()=>{
+  const {addFringes} = await import('../src/view/coat-fringe.js');
+  const {applyEarLayer,decodeEarLayer} = await import('../src/view/coat-ear.js');
+  const {dressFace} = await import('../src/view/coat-face.js');
+  const earBytes=await readFile(base+'coat-ear-v1.bin');
+  const ear=decodeEarLayer(earBytes.buffer.slice(earBytes.byteOffset,earBytes.byteOffset+earBytes.length),layout.sha);
+  const pose=new DuelPose({template,manifest,clips}), scene=new Scene();
+  scene.add(pose.group);
+  const {actors}=new DuelCoat(pose.rigs,{layout,bytes},scene);
+  for (const a of actors) {
+    // Node fixture omits the JPEG. Only a texture handle is needed to bind the ear.
+    a.mesh.material.map=new Texture();
+    dressFace(a.rig);
+  }
+  // Exercise both paths: one ear download succeeded and one was unavailable.
+  assert.ok(applyEarLayer(actors[0].rig,ear));
+  assert.equal(applyEarLayer(actors[1].rig,null),false);
+  addFringes(actors);
+  const [a,b]=actors, [layer,other]=actors.map(a=>a.mesh.getObjectByName('coat-fringe'));
+  const rim=a.rig.actor.getObjectByName('coat-ear').getObjectByName('coat-fringe');
+  assert.ok(rim.geometry.index.count>0);
+  // Do not let the pose that first populates the bounding sphere decide
+  // which transparent hairs are painted over others or the floor shadow.
+  assert.ok(0<layer.renderOrder && layer.renderOrder<rim.renderOrder);
+  assert.ok(rim.renderOrder<a.card.renderOrder && other.renderOrder<b.card.renderOrder);
+  for(const m of [layer,other,rim,a.card,b.card]) {
+    assert.ok(m.material.transparent && m.material.depthTest && !m.material.depthWrite);
+  }
+  assert.equal(b.rig.actor.getObjectByName('coat-ear'),undefined);
+  assert.equal(layer.skeleton,a.mesh.skeleton);
+  assert.equal(other.skeleton,b.mesh.skeleton);
+  assert.notEqual(other.skeleton,layer.skeleton);
+  const {index,attributes}=layer.geometry, count=a.state.count;
+  assert.equal(attributes.position,other.geometry.attributes.position);
+  assert.notEqual(attributes.coatState,other.geometry.attributes.coatState);
+  const roots=new Set(), regions=new Set();
+  for (const id of index.array) {
+    const root=id%count;
+    assert.ok(id<2*count && bytes[6*root+1]>0);
+    assert.ok(Number.isFinite(attributes.growth.getZ(id)) && attributes.growth.getZ(id)>0);
+    roots.add(root);
+    regions.add(bytes[6*root]);
+  }
+  assert.equal(regions.size,6);
+  for (const [id] of layout.protected) assert.ok(!roots.has(id));
+  for (const name of ['position','normal','uv','skinIndex','skinWeight']) {
+    const source=a.mesh.geometry.attributes[name].array, data=attributes[name].array;
+    assert.deepEqual(data.subarray(0,source.length),source);
+    assert.deepEqual(data.subarray(source.length),source);
+  }
+  const root=[...roots][0], live=attributes.coatState;
+  a.drawCards(768);
+  a.state.clearUpdateRanges();
+  a.state.setXYZW(root,.16,.45,-.12,.08);
+  a.state.addUpdateRange(root*4,4);
+  a.state.needsUpdate=true;
+  a.drawCards(768);
+  for(const id of [root,root+count]) {
+    assert.equal(live.getX(id),a.state.getX(root));
+    assert.equal(live.getZ(id),a.state.getZ(root));
+    assert.equal(other.geometry.attributes.coatState.getX(id),0);
+  }
+  a.drawCards(256);
+  assert.ok(!layer.visible && !rim.visible && a.card.visible);
+  const hiddenVersion=live.version;
+  for (let i=0; i<8; i++) {
+    a.state.needsUpdate=true;
+    a.drawCards(0);
+  }
+  assert.equal(live.version,hiddenVersion);
+  assert.ok(!layer.visible && !rim.visible && !a.card.visible);
+  a.reset();
+  a.drawCards(768);
+  assert.ok(layer.visible && rim.visible && live.array.every(x=>x===0));
+  console.log({bodyEdges:index.count/6,earEdges:rim.geometry.index.count/6,roots:roots.size});
 });

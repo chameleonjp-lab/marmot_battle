@@ -1,3 +1,4 @@
+import {coatPalette} from './coat-material.js';
 import * as T from 'three';
 
 // A rendering layer for the pinned coat mesh only. No joints, motions or
@@ -63,7 +64,7 @@ export function decodeEarLayer(bytes, modelSHA) {
 
 function earMaterial(map) {
   const mat = new T.MeshStandardMaterial({ name: 'coat-ear', map, vertexColors: true, roughness: .92 });
-  mat.customProgramCacheKey = () => 'marmot-coat-ear-v1';
+  mat.customProgramCacheKey = () => 'marmot-coat-ear-v2';
   mat.onBeforeCompile = s => {
     s.vertexShader = s.vertexShader
       .replace('#include <common>', `#include <common>
@@ -73,6 +74,7 @@ function earMaterial(map) {
         vEarGroom=earGroom; vEarBlend=earBlend;`);
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>
+        ${coatPalette}
         varying vec3 vEarGroom; varying vec3 vEarBlend;`)
       .replace('#include <map_fragment>', '')
       .replace('#include <color_fragment>', `#include <color_fragment>
@@ -100,7 +102,7 @@ function earMaterial(map) {
         float flow=.79+.21*sin(66.*vEarGroom.x+22.*vEarGroom.y+5.*sin(19.*r));
         float recess=(1.-smoothstep(.21,.65,r))*(1.-smoothstep(-.38,.33,vEarGroom.y));
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.55,.33,.15),peak*flow*.58);
-        diffuseColor.rgb*=(1.-recess*.19)*(1.-vEarBlend.y*.84);`);
+        diffuseColor.rgb=pelt(diffuseColor.rgb)*(1.-recess*.36)*(1.-vEarBlend.y*.84);`);
   };
   return mat;
 }

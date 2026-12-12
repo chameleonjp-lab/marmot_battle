@@ -1,3 +1,4 @@
+import {coatMaterial,cardMaterial} from './coat-material.js';
 import * as T from 'three';
 import {CoatSkin} from './coat-skin.js';
 import {CoatField, LENGTH} from './coat-field.js';
@@ -115,55 +116,9 @@ export class CoatQuality {
     return fade.from-removed;
   }
 }
-function coatMaterial(source, load) {
-  const mat=source.clone();
-  mat.onBeforeCompile=shader=>{
-    shader.uniforms.pawLoad=load;
-    shader.vertexShader=shader.vertexShader
-      .replace('#include <common>','#include <common>\nattribute vec4 coatState; attribute vec3 coatGroom; attribute vec2 coatArm; varying vec2 vCoatArm; varying vec4 vCoat; varying vec3 vGroom; varying vec3 vCoatPos;')
-      .replace('#include <begin_vertex>','#include <begin_vertex>\ntransformed -= normal * coatState.x; vCoat = coatState; vGroom=coatGroom; vCoatPos=position; vCoatArm=coatArm;');
-    shader.fragmentShader=shader.fragmentShader
-      .replace('#include <common>','#include <common>\nuniform vec2 pawLoad; varying vec2 vCoatArm; varying vec4 vCoat; varying vec3 vGroom; varying vec3 vCoatPos;')
-      .replace('#include <color_fragment>',`#include <color_fragment>
-      vec2 f=vGroom.xy+vec2(vCoat.z,vCoat.w)*.48;
-      float along=dot(vCoatPos, normalize(vec3(1.,f)));
-      float lines=sin(vCoatPos.y*3.4+vCoatPos.z*2.9-along*1.1+sin(along*.61));
-      float fibers=lines*(1.-smoothstep(.22,1.6,fwidth(along)));
-      // An authorable short, dense undercoat stays visible without strand cards.
-      // Change directional texture and reflectance where hairs are actually bent,
-      // not the entire actor whenever a control is held.
-      float laid = smoothstep(.02,.8,vCoat.y);
-      // The loaded paw's arm coat catches light along the existing gesture,
-      // including when the opposite torso occludes the actual contact patch.
-      // This is a groom-only response, not pressure or an x-ray.
-      float strain=clamp(dot(vCoatArm,pawLoad),0.,1.);
-      float comb=cos(along*.98+sin(vCoatPos.z*.19)*.5)*(1.-smoothstep(.35,1.75,fwidth(along)));
-      diffuseColor.rgb *= (1. + fibers*(.105+.20*laid)*vGroom.z) * (1.-.48*laid);
-      diffuseColor.rgb *= 1.+strain*(.24 + .18*comb)*smoothstep(0.,.24,vGroom.z);
-      `)
-      .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
-      roughnessFactor=clamp(roughnessFactor+.06*vGroom.z-.16*smoothstep(.03,.8,vCoat.y),.55,1.);
-      `);
-  };
-  mat.customProgramCacheKey=()=> 'marmot-coat-v2';
-  return mat;
-}
-function cardMaterial(map) {
-  const m=new T.MeshStandardMaterial({map,roughness:.93,side:T.DoubleSide,alphaTest:.20});
-  m.onBeforeCompile=s=>{
-    s.vertexShader=s.vertexShader.replace('#include <common>','#include <common>\nattribute vec2 strand; varying vec2 vStrand;').replace('#include <begin_vertex>','#include <begin_vertex>\nvStrand=strand;');
-    s.fragmentShader=s.fragmentShader.replace('#include <common>','#include <common>\nvarying vec2 vStrand;').replace('#include <alphatest_fragment>',`
-      float width = 1. - vStrand.y * .9;
-      diffuseColor.a *= (1.-smoothstep(width*.62,width,abs(vStrand.x))) * (1.-smoothstep(.40,1.,vStrand.y));
-      #include <alphatest_fragment>
-    `);
-  };
-  m.customProgramCacheKey=()=> 'marmot-strand-v1';
-  return m;
-}
 const a=V(), b=V(), c=V(), center=V(), edge=V(), n=V(), f=V(), tip=V(), x=V(), local=V(), q=new T.Quaternion();
 export class ActorCoat {
-  constructor(rig, data, scene) {
+  constructor(rig, data, scene, wrists) {
     this.rig=rig;this.data=data;
     this.skinStamp=0;this.skinSamplers=new Map();
     rig.actor.traverse(o=>{if(o.isSkinnedMesh && o.material?.name==='coat')this.mesh=o;});
@@ -171,7 +126,7 @@ export class ActorCoat {
     if(!mesh || mesh.geometry.attributes.position.count!==data.layout.count)throw Error('Unexpected coat geometry');
     mesh.geometry=mesh.geometry.clone();
     this.load={value:new T.Vector2()};
-    mesh.material=coatMaterial(mesh.material,this.load);
+    mesh.material=coatMaterial(mesh.material,this.load,wrists);
     const {count,cards}=data.layout;
     this.field=new CoatField(count);
     this.state=new T.BufferAttribute(new Float32Array(count*4),4).setUsage(T.DynamicDrawUsage);
@@ -513,6 +468,7 @@ export class ActorCoat {
     if(dt>0 || !this.previousPelvis)this.previousPelvis={now,rotation};
   }
   drawCards(limit){
+    this.fringe?.(limit);
     this.card.visible=limit>0;
     this.card.geometry.setDrawRange(0,limit*6);
     if(!limit)return;
@@ -585,7 +541,14 @@ export class ActorCoat {
   }
 }
 export class DuelCoat {
-  constructor(rigs,data,scene){this.actors=rigs.map(r=>new ActorCoat(r,data,scene));this.contacts=data.layout.contacts;this.graphs=this.contacts.map(c=>makeCorridor(this.actors[0].mesh,data.bytes,c));this.quality=new CoatQuality();this.reset();}
+  constructor(rigs,data,scene){
+    this.wrists={value:[V(),V(),V(),V()]};
+    this.actors=rigs.map(r=>new ActorCoat(r,data,scene,this.wrists));
+    this.contacts=data.layout.contacts;
+    this.graphs=this.contacts.map(c=>makeCorridor(this.actors[0].mesh,data.bytes,c));
+    this.quality=new CoatQuality();
+    this.reset();
+  }
   reset(){this.t=0;this.last=null;this.mode=null;this.before=null;this.prior=new Map();this.active=new Map();this.contacting=new Set();this.actors.forEach(a=>{a.reset();a.lastFloor=null;a.floorState?.fill(0);});this.quality.reset();}
   beforePin(){this.before=this.actors.map(a=>this.contacts.map(c=>padWorld(a.rig.limbs[c.name])));}
   apply(mode,elapsed,match){
@@ -678,6 +641,10 @@ export class DuelCoat {
     if(mode==='battle')this.quality.sample(performance.now());
     else this.quality.reset();
     const budget=this.quality.drawBudget(dt);
-    this.actors.forEach(a=>a.drawCards(budget));
+    this.actors.forEach((a,i)=>{
+      a.drawCards(budget);
+      a.rig.byName.palmL.getWorldPosition(this.wrists.value[2*i]);
+      a.rig.byName.palmR.getWorldPosition(this.wrists.value[2*i+1]);
+    });
   }
 }
