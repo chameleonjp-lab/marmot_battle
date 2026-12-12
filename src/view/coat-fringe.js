@@ -48,7 +48,7 @@ function fringeMaterial(map, count) {
     transparent:true, depthWrite:false, forceSinglePass:true,
   });
   const fade = {value:1};
-  mat.customProgramCacheKey = () => 'coat-fringe-v1';
+  mat.customProgramCacheKey = () => 'coat-fringe-v2';
   mat.onBeforeCompile = s => {
     s.uniforms.tipStart = {value:count};
     s.uniforms.grain = {value:furGrain()};
@@ -86,12 +86,12 @@ function fringeMaterial(map, count) {
       .replace('#include <map_fragment>', `
         // The interpolated root stays constant up each tuft. An irregular
         // length field splits its edge into fine hairs with a softer tip.
-        float cluster = texture(grain,vBase*(.44/64.)).r;
-        float hair = texture(grain,vBase*(2.32/64.)+vTip*.003,-.75).r;
-        float reach = .04 + .39*cluster + .67*hair;
-        float taper = 1. - smoothstep(reach-.29,reach,vTip);
+        float cluster = texture(grain,vBase*(.30/64.),-.45).r;
+        float hair = texture(grain,vBase*(1.43/64.)+vTip*.002,-.72).r;
+        float reach = clamp(-.14 + .65*cluster + .81*hair,.08,1.);
+        float taper = 1. - smoothstep(reach-.38,reach,vTip);
         float side = 1. - smoothstep(.02,.39,abs(normalize(vNormal).z));
-        diffuseColor.a = density*side*taper*(.27+.72*hair);
+        diffuseColor.a = density*side*taper*(.13+.85*hair);
         diffuseColor.rgb = pelt(texture2D(map,vMapUv,.85).rgb)
                          * (.42 + .80*hair + .54*vTip);`)
       .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>

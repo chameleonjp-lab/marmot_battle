@@ -35,7 +35,7 @@ export const coatPalette = /* glsl */`
 
 export function coatMaterial(source, load, wrists) {
   const mat = source.clone();
-  mat.customProgramCacheKey = () => 'marmot-coat-v3';
+  mat.customProgramCacheKey = () => 'marmot-coat-v4';
   mat.onBeforeCompile = s => {
     s.uniforms.pawLoad = load;
     s.uniforms.wrists = wrists;
@@ -48,6 +48,7 @@ export function coatMaterial(source, load, wrists) {
       varying vec3 vNap;
       varying float vDensity;
       varying float vOcclusion;
+      varying vec2 vFurBlend;
       varying vec4 vStreak;
     `;
     s.vertexShader = s.vertexShader
@@ -63,11 +64,22 @@ export function coatMaterial(source, load, wrists) {
         // Integrate the change in slope at the cheek, neck, flank and tail.
         // Keeping this phase continuous avoids a band at a bone boundary.
         float x = position.x;
-        float fall = .30*x + .35*max(x-93.,0.) + .36*max(x-156.,0.) - .91*max(x-304.,0.);
-        float trunk = smoothstep(49.,100.,position.z);
-        float cheek = smoothstep(36.,101.,x);
-        vStreak = vec4(.17*(x-position.z), .24*position.y, .57*position.z+fall,
-                       mix(.19,1.,trunk)*mix(.39,1.,cheek));
+        float fall = .18*x + .28*max(x-93.,0.) + .10*max(x-156.,0.)
+                   - .32*max(x-284.,0.) + .42*max(x-348.,0.);
+        float z = position.z;
+        float trunk = smoothstep(18.,80.,z);
+        float cheek = smoothstep(43.,133.,x);
+        float along = .14*(x-z) + .17*min(x-121.,0.) + .08*min(z-64.,0.);
+        vStreak = vec4(along, .48*position.y, .67*z+fall,
+                       mix(.37,.94,trunk)*mix(.43,1.,cheek));
+        // Blend the stretched belly strokes and the colour seam above
+        // the hind leg in rest space. The broad masks only need to be
+        // evaluated at the skin vertices and follow the pose.
+        float belly = smoothstep(105.,170.,x)*(1.-smoothstep(275.,343.,x))
+                    * (1.-smoothstep(38.,85.,z))*(1.-smoothstep(26.,62.,abs(position.y)));
+        float haunch = smoothstep(240.,306.,x)*(1.-smoothstep(336.,364.,x))
+                     * smoothstep(29.,75.,z)*(1.-smoothstep(116.,172.,z));
+        vFurBlend = vec2(.76*belly,.53*haunch);
         vCoatArm = coatArm;
         vCoat = coatState;
         vDensity = coatGroom.z;
@@ -85,7 +97,7 @@ export function coatMaterial(source, load, wrists) {
           distance2 = min(distance2,dot(toWrist,toWrist));
         }
         float chest = 1.-smoothstep(.05,.66,coatArm.x+coatArm.y);
-        vOcclusion = 1.-.49*chest*(1.-smoothstep(64.,1710.,distance2));
+        vOcclusion = 1.-.60*chest*(1.-smoothstep(94.,2090.,distance2));
         vOcclusion *= mix(.40,1.,smoothstep(-2.,28.,world.z));`);
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>
@@ -106,18 +118,23 @@ export function coatMaterial(source, load, wrists) {
         vec3 root = vRoot / 64.;
         float lock = texture(grain,root*.103).r - .5;
         vec3 bend = vComb + vec3(0.,.40,-.32)*lock;
-        float down = combed(root*.54,bend*.018);
+        float down = combed(root*.64,bend*.015);
         vec3 strands = vStreak.xyz;
-        strands.z += 1.86*lock + .92*vCoat.w + .46*down;
-        float fine = texture(grain,strands*(1.83/64.)).r - .5;
+        strands.yz += vec2(.91,-1.44)*lock + .92*vCoat.zw + vec2(.31,.45)*down;
+        float fine = texture(grain,strands*(1.79/64.)).r - .5;
         float wisps = texture(grain,(strands.zxy+vec3(lock,0.,0.))*vec3(1.12,1.51,1.35)/64.).r - .5;
-        float guard = texture(grain,root*3.28).r - .5;
-        float fibres = down * 1.04 + (fine*1.46 + wisps*.79)*vStreak.w + .68*guard;
+        float guard = texture(grain,root*2.82).r - .5;
+        float fibres = down * .92 + (fine*1.52 + wisps*.91)*vStreak.w + .77*guard;
         vec3 dye = pelt(diffuseColor.rgb);
         // Break up the broad baked streaks while keeping the dark cap,
         // cheek patches, pale bib and dark tail tip in their original places.
         vec3 localDye = pelt(texture2D(map,vMapUv,2.55).rgb);
-        dye = mix(dye,localDye,.68*cover);
+        dye = mix(dye,localDye,.76*cover);
+        // Vary the change from the flank to the bib with the same hairs.
+        float brindle = smoothstep(50.,116.,vRoot.z+13.*lock+6.*fine);
+        vec3 buff = mix(vec3(.40,.335,.26),vec3(.205,.143,.088),brindle);
+        dye = mix(dye,buff,vFurBlend.y);
+        dye = mix(dye,vec3(.43,.37,.29),vFurBlend.x);
         dye *= 1. + cover * clamp(fibres + .32*lock,-.54,.86);
         dye *= vOcclusion;
         dye *= (1. - .48*laid) * (1. + strain*(.38 + .45*down)*cover);
